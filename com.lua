@@ -3,6 +3,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
 local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
 local character, root, humanoid
 
 -- Состояния функций
@@ -19,6 +20,7 @@ local physicsConnection
 -- ==========================================
 local MAX_SPEED = 45
 local ACCELERATION = 80
+local GLITCH_SLIDE_SPEED = 32 -- Скорость скольжения во время эмоции
 
 -- ==========================================
 -- 1. СОЗДАНИЕ ПЕРЕТАСКИВАЕМОГО ИНТЕРФЕЙСА (GUI)
@@ -151,11 +153,10 @@ local function createAxis()
 end
 
 -- ==========================================
--- 3. УПРАВЛЕНИЕ ТРЕНИЕМ ДЛЯ СКОЛЬЖЕНИЯ (GLITCH)
+-- 3. УПРАВЛЕНИЕ ТРЕНИЕМ ДЛЯ СКОЛЬЖЕНИЯ
 -- ==========================================
 local function setSlippery(state)
 	if not character then return end
-	-- Убираем трение у ног и торса (friction = 0), чтобы персонаж скользил, но не падал
 	local props = state and PhysicalProperties.new(0.7, 0, 0, 100, 1) or nil
 	for _, part in ipairs(character:GetDescendants()) do
 		if part:IsA("BasePart") then
@@ -165,7 +166,7 @@ local function setSlippery(state)
 end
 
 -- ==========================================
--- 4. ЛОГИКА ФИЗИКИ, РАЗГОНА И ЛИМИТА СКОРОСТИ
+-- 4. ЛОГИКА ФИЗИКИ, ПОВОРОТА И СКОЛЬЖЕНИЯ
 -- ==========================================
 local function setupPhysicsLoop()
 	if physicsConnection then
@@ -175,19 +176,33 @@ local function setupPhysicsLoop()
 	physicsConnection = RunService.Heartbeat:Connect(function(dt)
 		if not character or not root or not humanoid or humanoid.Health <= 0 then return end
 
-		-- Поломка поворота и инерции без падения персонажа
+		local moveDir = humanoid.MoveDirection
+		local currentVel = root.AssemblyLinearVelocity
+
 		if glitchEnabled then
 			humanoid.AutoRotate = false
+			
+			-- Поворачиваем персонажа по горизонтальному направлению камеры
+			if camera then
+				local camLook = camera.CFrame.LookVector
+				local flatLook = Vector3.new(camLook.X, 0, camLook.Z)
+				if flatLook.Magnitude > 0.001 then
+					root.CFrame = CFrame.lookAt(root.Position, root.Position + flatLook.Unit)
+				end
+			end
+
+			-- Принудительно толкаем персонажа в сторону нажатых клавиш, не сбивая эмоцию
+			if moveDir.Magnitude > 0 then
+				local targetVel = moveDir * GLITCH_SLIDE_SPEED
+				root.AssemblyLinearVelocity = Vector3.new(targetVel.X, currentVel.Y, targetVel.Z)
+			end
 		else
 			humanoid.AutoRotate = true
 		end
 
 		-- Плавный разгон при макросе
 		if macroEnabled then
-			local moveDir = humanoid.MoveDirection
-			local currentVel = root.AssemblyLinearVelocity
 			local flatVel = Vector3.new(currentVel.X, 0, currentVel.Z)
-
 			if moveDir.Magnitude > 0 then
 				local newFlatVel = flatVel + (moveDir * ACCELERATION * dt)
 				if newFlatVel.Magnitude > MAX_SPEED then
