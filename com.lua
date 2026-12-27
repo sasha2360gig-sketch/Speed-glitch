@@ -17,8 +17,8 @@ local physicsConnection
 -- ==========================================
 -- НАСТРОЙКИ СКОРОСТИ И ОГРАНИЧЕНИЙ
 -- ==========================================
-local MAX_SPEED = 45      -- Жесткий лимит максимальной скорости (стандартная ходьба = 16)
-local ACCELERATION = 80   -- Насколько быстро персонаж набирает скорость (единиц в секунду)
+local MAX_SPEED = 45
+local ACCELERATION = 80
 
 -- ==========================================
 -- 1. СОЗДАНИЕ ПЕРЕТАСКИВАЕМОГО ИНТЕРФЕЙСА (GUI)
@@ -52,7 +52,6 @@ local titleCorner = Instance.new("UICorner")
 titleCorner.CornerRadius = UDim.new(0, 8)
 titleCorner.Parent = title
 
--- Логика перетаскивания окна
 local dragging, dragInput, dragStart, startPos
 title.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -152,7 +151,21 @@ local function createAxis()
 end
 
 -- ==========================================
--- 3. ЛОГИКА ФИЗИКИ, РАЗГОНА И ЛИМИТА СКОРОСТИ
+-- 3. УПРАВЛЕНИЕ ТРЕНИЕМ ДЛЯ СКОЛЬЖЕНИЯ (GLITCH)
+-- ==========================================
+local function setSlippery(state)
+	if not character then return end
+	-- Убираем трение у ног и торса (friction = 0), чтобы персонаж скользил, но не падал
+	local props = state and PhysicalProperties.new(0.7, 0, 0, 100, 1) or nil
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.CustomPhysicalProperties = props
+		end
+	end
+end
+
+-- ==========================================
+-- 4. ЛОГИКА ФИЗИКИ, РАЗГОНА И ЛИМИТА СКОРОСТИ
 -- ==========================================
 local function setupPhysicsLoop()
 	if physicsConnection then
@@ -162,10 +175,9 @@ local function setupPhysicsLoop()
 	physicsConnection = RunService.Heartbeat:Connect(function(dt)
 		if not character or not root or not humanoid or humanoid.Health <= 0 then return end
 
-		-- Поломка физики при эмоциях / мунволке
+		-- Поломка поворота и инерции без падения персонажа
 		if glitchEnabled then
 			humanoid.AutoRotate = false
-			humanoid:ChangeState(Enum.HumanoidStateType.Physics)
 		else
 			humanoid.AutoRotate = true
 		end
@@ -177,19 +189,15 @@ local function setupPhysicsLoop()
 			local flatVel = Vector3.new(currentVel.X, 0, currentVel.Z)
 
 			if moveDir.Magnitude > 0 then
-				-- Добавляем скорость плавно в каждом кадре
 				local newFlatVel = flatVel + (moveDir * ACCELERATION * dt)
-				
-				-- Жесткое ограничение максимальной скорости (лимит)
 				if newFlatVel.Magnitude > MAX_SPEED then
 					newFlatVel = newFlatVel.Unit * MAX_SPEED
 				end
-				
 				root.AssemblyLinearVelocity = Vector3.new(newFlatVel.X, currentVel.Y, newFlatVel.Z)
 			end
 		end
 
-		-- Дополнительный глобальный ограничитель скорости (защита от вылета за пределы MAX_SPEED от внешних толчков)
+		-- Глобальный ограничитель скорости
 		if macroEnabled or glitchEnabled then
 			local vel = root.AssemblyLinearVelocity
 			local horizontalVel = Vector3.new(vel.X, 0, vel.Z)
@@ -202,7 +210,7 @@ local function setupPhysicsLoop()
 end
 
 -- ==========================================
--- 4. ОТСЛЕЖИВАНИЕ ПЕРСОНАЖА И КНОПОК
+-- 5. ОТСЛЕЖИВАНИЕ ПЕРСОНАЖА И КНОПОК
 -- ==========================================
 local function updateCharacter(char)
 	character = char
@@ -243,9 +251,7 @@ glitchBtn.MouseButton1Click:Connect(function()
 	glitchEnabled = not glitchEnabled
 	glitchBtn.Text = glitchEnabled and "EMOTE GLITCH: ON" or "EMOTE GLITCH: OFF"
 	glitchBtn.BackgroundColor3 = glitchEnabled and Color3.fromRGB(40, 140, 60) or Color3.fromRGB(45, 45, 45)
-	if not glitchEnabled and humanoid then
-		humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
-	end
+	setSlippery(glitchEnabled)
 end)
 
 macroBtn.MouseButton1Click:Connect(function()
