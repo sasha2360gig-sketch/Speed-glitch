@@ -1,6 +1,6 @@
 --============================================================
--- ComAxis + Moonwalk Speed Glitch (FIXED VERSION)
--- Исправлены ошибки с Disconnect и nil values
+-- ComAxis + Moonwalk Speed Glitch (FULL FIXED VERSION)
+-- Всё в одном: оси + глитч + десинк + инерция + GUI
 --============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -43,7 +43,7 @@ local enabled = false
 local axisModel
 local axisParts = {}
 
--- Переменные для хранения подключений событий (чтобы правильно их отключать)
+-- Ссылки на подключения событий (для корректного Disconnect)
 local diedConn = nil
 local ancestryConn = nil
 local animPlayedConn = nil
@@ -59,7 +59,7 @@ local Emote = {
     desyncActive = false,
     desyncOffset = Vector3.new(0,0,0),
     desyncTarget = Vector3.new(0,0,0),
-    dir = Vector3.new(0,0,-1) -- Добавлено начальное значение
+    dir = Vector3.new(0,0,-1)
 }
 
 --==================== GUI ====================
@@ -67,7 +67,7 @@ local gui = Instance.new("ScreenGui")
 gui.Name = "ComAxisGui"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
-gui.DisplayOrder = 1000 -- Повысил приоритет
+gui.DisplayOrder = 1000
 gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
 local panel = Instance.new("Frame")
@@ -233,7 +233,6 @@ end
 
 local function updateAxis()
     if not root or not root.Parent then return end
-    -- Проверка наличия осей перед обновлением
     if #axisParts == 0 then return end
     
     local cf = CFrame.new(root.AssemblyCenterOfMass) * root.CFrame.Rotation
@@ -276,17 +275,13 @@ end
 local function triggerDesync()
     if not root or not root.Parent then return end
     
-    -- Достаём ЛЮБОЙ предмет из рюкзака
     equipAnyTool()
     
-    -- Активируем десинк
     Emote.desyncActive = true
     Emote.desyncTarget = CONFIG.DESYNC_OFFSET
     
-    -- Дополнительный импульс
     if root then
         local look = root.CFrame.LookVector
-        -- Используем RootVelocity вместо AssemblyLinearVelocity для лучшей совместимости с физикой
         root.Velocity = Vector3.new(look.X * 50, root.Velocity.Y, look.Z * 50)
     end
     
@@ -294,9 +289,13 @@ local function triggerDesync()
 end
 
 --==================== ЭМОЦИИ / ГЛИТЧ ====================
-local function isMoonwalk(track)
-    if not track or not track.Animation then return false end
-    return string.find(string.lower(track.Animation.Name or ""), "moonwalk", 1, true) ~= nil
+
+-- Разрешаем глитч на ЛЮБОЙ анимации (для теста)
+-- Если хочешь ТОЛЬКО moonwalk — раскомментируй строку ниже
+local function shouldGlitch(track)
+    if not track then return false end
+    -- return string.find(string.lower(track.Animation.Name or ""), "moonwalk", 1, true) ~= nil
+    return true
 end
 
 local function stopGlitch()
@@ -311,17 +310,17 @@ local function stopGlitch()
     Emote.desyncTarget = Vector3.new(0,0,0)
 
     if Emote.velocity then
-        Emote.velocity:Destroy()
+        pcall(function() Emote.velocity:Destroy() end)
         Emote.velocity = nil
     end
 
     if humanoid and humanoid.Parent then
         humanoid.PlatformStand = false
         humanoid.WalkSpeed = 16
+        humanoid.JumpPower = 50
     end
 
     if root and root.Parent then
-        -- Сброс скорости по X/Z, оставляем Y (гравитация)
         root.Velocity = Vector3.new(0, root.Velocity.Y, 0)
     end
 
@@ -360,17 +359,19 @@ local function startGlitch(track)
 
     if glitch then
         humanoid.WalkSpeed = CONFIG.GLITCH_WALKSPEED
+        humanoid.JumpPower = 0
     end
 
     humanoid.PlatformStand = true
 
+    if Emote.velocity then Emote.velocity:Destroy() end
+    
     Emote.velocity = Instance.new("BodyVelocity")
-    Emote.velocity.MaxForce = Vector3.new(9e9, 0, 9e9)
+    Emote.velocity.MaxForce = Vector3.new(40000, 0, 40000)
     Emote.velocity.Velocity = Emote.dir * Emote.speed
     Emote.velocity.P = 10000
     Emote.velocity.Parent = root
 
-    -- Следим за прогрессом анимации для десинка
     if glitch and track then
         task.spawn(function()
             while Emote.active and Emote.track == track do
@@ -380,14 +381,16 @@ local function startGlitch(track)
                         triggerDesync()
                     end
                 end
-                task.wait(0.01)
+                task.wait(0.05)
             end
         end)
     end
 
-    track.Stopped:Connect(function()
+    local stopConn
+    stopConn = track.Stopped:Connect(function()
         if Emote.track == track then
             stopGlitch()
+            if stopConn then stopConn:Disconnect() end
         end
     end)
 
@@ -397,7 +400,6 @@ end
 
 --==================== ПРИВЯЗКА К ПЕРСОНАЖУ ====================
 local function unbindCharacter()
-    -- Безопасное отключение всех событий
     if diedConn then diedConn:Disconnect(); diedConn = nil end
     if ancestryConn then ancestryConn:Disconnect(); ancestryConn = nil end
     if animPlayedConn then animPlayedConn:Disconnect(); animPlayedConn = nil end
@@ -409,12 +411,11 @@ local function unbindCharacter()
 end
 
 local function bindCharacter(newChar)
-    unbindCharacter() -- Сначала очищаем старое
+    unbindCharacter()
     stopGlitch()
 
     char = newChar
     
-    -- Ждем компоненты с таймаутом, чтобы избежать бесконечного ожидания
     root = newChar:WaitForChild("HumanoidRootPart", 5)
     humanoid = newChar:WaitForChild("Humanoid", 5)
     
@@ -425,7 +426,6 @@ local function bindCharacter(newChar)
 
     animator = humanoid:FindFirstChildOfClass("Animator") or humanoid:WaitForChild("Animator", 5)
 
-    -- Подключаем событие смерти и СОХРАНЯЕМ его
     diedConn = humanoid.Died:Connect(function()
         stopGlitch()
         enabled = false
@@ -434,7 +434,6 @@ local function bindCharacter(newChar)
         refreshStatus()
     end)
 
-    -- Подключаем событие изменения родителя и СОХРАНЯЕМ его
     ancestryConn = newChar.AncestryChanged:Connect(function()
         if not newChar:IsDescendantOf(workspace) then
             stopGlitch()
@@ -442,16 +441,13 @@ local function bindCharacter(newChar)
     end)
 
     if animator then
-        -- Подключаем событие анимации и СОХРАНЯЕМ его
         animPlayedConn = animator.AnimationPlayed:Connect(function(track)
             if not CONFIG.GLITCH_ENABLED then return end
             if not enabled then return end
 
-            local moon = isMoonwalk(track)
-            if not moon then return end
+            if not shouldGlitch(track) then return end
 
             if Emote.active then
-                -- Макрос ретриггерит → копим инерцию
                 if Emote.glitch then
                     Emote.speed = math.min(Emote.speed + CONFIG.INERTIA_PER_BOOST, CONFIG.INERTIA_MAX)
                     Emote.lastBoost = os.clock()
@@ -475,8 +471,8 @@ RunService.RenderStepped:Connect(function(dt)
         updateAxis()
     end
 
-    if Emote.active and Emote.velocity and root and root.Parent then
-        local md = humanoid and humanoid.MoveDirection
+    if Emote.active and root and root.Parent and humanoid then
+        local md = humanoid.MoveDirection
         if md and md.Magnitude > 0.05 then
             Emote.dir = Vector3.new(md.X, 0, md.Z).Unit
         end
@@ -486,14 +482,12 @@ RunService.RenderStepped:Connect(function(dt)
             Emote.speed = math.max(Emote.baseSpeed, Emote.speed - CONFIG.INERTIA_DECAY_RATE * dt)
         end
 
-        Emote.velocity.Velocity = Emote.dir * Emote.speed
+        if Emote.velocity and Emote.velocity.Parent then
+            Emote.velocity.Velocity = Emote.dir * Emote.speed
+        else
+            root.Velocity = Vector3.new(Emote.dir.X * Emote.speed, root.Velocity.Y, Emote.dir.Z * Emote.speed)
+        end
         
-        -- Удерживаем персонажа в воздухе/движении, сбрасывая вертикальную скорость только если нужно
-        -- Но лучше просто применять BodyVelocity, он сам справится. 
-        -- Однако для стабильности часто сбрасывают Y вручную:
-        root.Velocity = Vector3.new(0, root.Velocity.Y, 0)
-        
-        -- Десинк
         if Emote.desyncActive then
             Emote.desyncOffset = Emote.desyncOffset:Lerp(Emote.desyncTarget, CONFIG.DESYNC_SMOOTH * dt)
             root.CFrame = root.CFrame + Emote.desyncOffset
@@ -546,7 +540,7 @@ end
 local function cleanup()
     stopGlitch()
     destroyAxis()
-    unbindCharacter() -- Важно отключить события при выходе
+    unbindCharacter()
     if gui then
         gui:Destroy()
     end
