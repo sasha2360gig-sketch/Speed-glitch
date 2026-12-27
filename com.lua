@@ -1,10 +1,10 @@
 local Players = game:GetService("Players")
 local RunSvc = game:GetService("RunService")
-
 local lp = Players.LocalPlayer
+
 local hrp, hum, animCtrl
 local showCross, glitchActive = false, false
-local crossFolder, renderLoop, equipEvent, unequipEvent
+local crossFolder, renderLoop
 local anchorWeight, weldLink
 
 local skipAnims = {
@@ -55,7 +55,6 @@ local function checkEmote()
 	return false
 end
 
--- Десинк: сдвиг центра масс через якорную точку с большим весом
 local function shiftCenterOfMass(worldPos)
 	clearWeight()
 	if not hrp or not hrp.Parent then return end
@@ -81,7 +80,6 @@ local function shiftCenterOfMass(worldPos)
 	weldLink = link
 end
 
--- Десинк по скорости: при глитче скорость рвётся выше серверной
 local desyncConnection
 local function startDesync()
 	if desyncConnection then return end
@@ -112,21 +110,6 @@ local function onSpawn(char)
 	hum = char:WaitForChild("Humanoid")
 	animCtrl = hum:WaitForChild("Animator")
 	clearWeight()
-
-	if equipEvent then equipEvent:Disconnect() end
-	if unequipEvent then unequipEvent:Disconnect() end
-
-	equipEvent = char.ChildAdded:Connect(function(obj)
-		if glitchActive and obj:IsA("Tool") and checkEmote() and hrp then
-			shiftCenterOfMass(hrp.Position)
-		end
-	end)
-
-	unequipEvent = char.ChildRemoved:Connect(function(obj)
-		if obj:IsA("Tool") then
-			clearWeight()
-		end
-	end)
 
 	hum.Died:Connect(function()
 		showCross = false
@@ -162,9 +145,7 @@ local function buildCross()
 
 	renderLoop = RunSvc.RenderStepped:Connect(function()
 		if not showCross or not hrp or not hrp.Parent then return end
-		if anchorWeight and not checkEmote() then
-			clearWeight()
-		end
+		if anchorWeight and not checkEmote() then clearWeight() end
 		local cf = CFrame.new(hrp.AssemblyCenterOfMass) * hrp.CFrame.Rotation
 		bx.CFrame = cf
 		by.CFrame = cf
@@ -181,9 +162,5 @@ end)
 btnGlitch.MouseButton1Click:Connect(function()
 	glitchActive = not glitchActive
 	btnGlitch.Text = glitchActive and "GLITCH: ON" or "GLITCH: OFF"
-	if glitchActive then
-		startDesync()
-	else
-		stopDesync()
-	end
+	if glitchActive then startDesync() else stopDesync() end
 end)
