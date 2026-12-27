@@ -1,10 +1,14 @@
 --============================================================
--- ComAxis — refactor + инерция от макроса + DESYNC GLITCH
+-- ComAxis — refactor + инерция от макроса (ОПТИМИЗИРОВАННЫЙ)
 --============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
+
+-- Константы
+local ZERO_VECTOR = Vector3.new(0, 0, 0)
+local HORIZONTAL_FORCE = Vector3.new(math.huge, 0, math.huge)
 
 --==================== НАСТРОЙКИ ====================
 local CONFIG = {
@@ -23,17 +27,13 @@ local CONFIG = {
     GLITCH_TOOL_NAME = "gg",
     REQUIRE_TOOL     = false,
 
-    -- Десинк для глитча
-    GLITCH_DESYNC_ENABLED = true,
-    GLITCH_DESYNC_OFFSET  = Vector3.new(0, 0, -8),
-    GLITCH_DESYNC_SMOOTH  = 5,
-
     -- Инерция (набор от макроса)
     INERTIA_ENABLED     = true,
     INERTIA_PER_BOOST   = 6,
     INERTIA_MAX         = 250,
     INERTIA_DECAY_DELAY = 0.15,
     INERTIA_DECAY_RATE  = 140,
+    INERTIA_DECAY_CURVE = 1.5, -- Новое: экспоненциальный распад
     BOOST_KEYS          = {},
 
     -- Распознавание эмоций
@@ -60,11 +60,8 @@ local dragStart, panelStart
 local Emote = {}
 local Axis = { model = nil, parts = {} }
 
--- Для десинка глитча
-local phantom = nil
-local desyncOffset = Vector3.new(0, 0, 0)
-local desyncTarget = Vector3.new(0, 0, 0)
-local desyncActive = false
+-- Кэш для инструментов
+local toolCache = { value = false, lastCheck = 0 }
 
 --==================== GUI ====================
 local gui = Instance.new("ScreenGui")
@@ -122,9 +119,6 @@ local function refreshStatus()
     local parts = { enabled and "axis: ON" or "axis: OFF" }
     if Emote.glitch then
         table.insert(parts, "GLITCH")
-        if desyncActive then
-            table.insert(parts, "DESYNC")
-        end
     elseif Emote.active then
         table.insert(parts, "desync")
     end
@@ -245,53 +239,6 @@ function Axis.update()
     end
 end
 
---==================== ДЕСИНК ДЛЯ ГЛИТЧА ====================
-local function createPhantom()
-    if not char or not root then return end
-    
-    -- Клонируем персонажа
-    phantom = char:Clone()
-    phantom.Name = "ComAxis_Phantom"
-    phantom.Parent = workspace
-    
-    -- Убираем физику у фантома
-    for _, child in ipairs(phantom:GetDescendants()) do
-        if child:IsA("BasePart") then
-            child.Anchored = true
-            child.CanCollide = false
-            child.CanQuery = false
-            child.CanTouch = false
-            child.CastShadow = false
-        end
-        if child:IsA("Humanoid") then
-            child:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
-            child:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-            child:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
-        end
-        if child:IsA("Tool") then
-            child:Destroy() -- Убираем инструменты у фантома
-        end
-    end
-    
-    -- Синхронизируем позицию
-    local phantomRoot = phantom:FindFirstChild("HumanoidRootPart")
-    if phantomRoot then
-        phantomRoot.CFrame = root.CFrame
-    end
-    
-    desyncActive = true
-    desyncTarget = CONFIG.GLITCH_DESYNC_OFFSET
-end
-
-local function destroyPhantom()
-    if phantom then
-        phantom:Destroy()
-        phantom = nil
-    end
-    desyncActive = false
-    desyncTarget = Vector3.new(0, 0, 0)
-end
-
 --==================== ЭМОЦИИ / ДЕСИНК / ГЛИТЧ ====================
 Emote.active = false
 Emote.glitch = false
@@ -305,17 +252,27 @@ Emote.speed = 0
 Emote.lastBoost = 0
 
 function Emote.hasTool()
+    local now = os.clock()
+    if now - toolCache.lastCheck < 0.5 then
+        return toolCache.value
+    end
+    
+    toolCache.lastCheck = now
     local needle = string.lower(CONFIG.GLITCH_TOOL_NAME)
     local containers = { char, LocalPlayer:FindFirstChild("Backpack") }
+    
     for _, container in ipairs(containers) do
         if container then
             for _, tool in ipairs(container:GetChildren()) do
                 if tool:IsA("Tool") and string.find(string.lower(tool.Name), needle, 1, true) then
+                    toolCache.value = true
                     return true
                 end
             end
         end
     end
+    
+    toolCache.value = false
     return false
 end
 
@@ -357,10 +314,6 @@ function Emote.stop()
         Emote.velocity:Destroy()
         Emote.velocity = nil
     end
-
-    -- Убираем десинк
-    destroyPhantom()
-    desyncOffset = Vector3.new(0, 0, 0)
 
     if humanoid and humanoid.Parent then
         humanoid.PlatformStand = false
@@ -413,15 +366,10 @@ function Emote.start(track, wantGlitch)
     humanoid.PlatformStand = true
 
     Emote.velocity = Instance.new("BodyVelocity")
-    Emote.velocity.MaxForce = Vector3.new(math.huge, 0, math.huge)
+    Emote.velocity.MaxForce = HORIZONTAL_FORCE
     Emote.velocity.Velocity = Emote.dir * Emote.speed
     Emote.velocity.P = 10000
     Emote.velocity.Parent = root
-
-    -- Создаём десинк если это глитч
-    if glitch and CONFIG.GLITCH_DESYNC_ENABLED then
-        createPhantom()
-    end
 
     Emote.stoppedConn = track.Stopped:Connect(function()
         if Emote.track == track then
@@ -506,43 +454,15 @@ RunService.RenderStepped:Connect(function(dt)
 
         if Emote.speed > Emote.baseSpeed
             and os.clock() - Emote.lastBoost > CONFIG.INERTIA_DECAY_DELAY then
-            Emote.speed = math.max(Emote.baseSpeed, Emote.speed - CONFIG.INERTIA_DECAY_RATE * dt)
+            
+            -- Экспоненциальный распад
+            local decayFactor = (Emote.speed - Emote.baseSpeed) / (CONFIG.INERTIA_MAX - Emote.baseSpeed)
+            decayFactor = decayFactor ^ CONFIG.INERTIA_DECAY_CURVE
+            Emote.speed = math.max(Emote.baseSpeed, Emote.speed - CONFIG.INERTIA_DECAY_RATE * dt * (1 + decayFactor))
         end
 
         Emote.velocity.Velocity = Emote.dir * Emote.speed
         root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
-        
-        -- Обновляем десинк
-        if desyncActive and phantom then
-            local phantomRoot = phantom:FindFirstChild("HumanoidRootPart")
-            if phantomRoot then
-                -- Плавно двигаем фантом к цели
-                desyncOffset = desyncOffset:Lerp(desyncTarget, CONFIG.GLITCH_DESYNC_SMOOTH * dt)
-                phantomRoot.CFrame = root.CFrame + desyncOffset
-                
-                -- Синхронизируем остальные части фантома
-                local charParts = {}
-                local phantomParts = {}
-                
-                for _, part in ipairs(char:GetDescendants()) do
-                    if part:IsA("BasePart") then
-                        charParts[part.Name] = part
-                    end
-                end
-                
-                for _, part in ipairs(phantom:GetDescendants()) do
-                    if part:IsA("BasePart") then
-                        local original = charParts[part.Name]
-                        if original then
-                            part.CFrame = original.CFrame
-                        end
-                    end
-                end
-            end
-        elseif desyncOffset.Magnitude > 0.1 then
-            -- Возвращаемся обратно
-            desyncOffset = desyncOffset:Lerp(Vector3.new(0, 0, 0), CONFIG.GLITCH_DESYNC_SMOOTH * dt)
-        end
         
         updateInertiaBar()
     end
@@ -599,13 +519,14 @@ end
 --==================== ОЧИСТКА ====================
 local function cleanup()
     Emote.stop()
-    destroyPhantom()
     Axis.destroy()
     unbindCharacter()
     if gui then
         gui:Destroy()
     end
 end
+
+game:BindToClose(cleanup)
 
 game:BindToClose(cleanup)
 GLITCH_DESYNC_ENABLED = true,                    -- Вкл/выкл
