@@ -1,6 +1,6 @@
 --============================================================
--- ComAxis + Moonwalk Speed Glitch (ВСЁ В ОДНОМ)
--- Любой предмет работает
+-- ComAxis + Moonwalk Speed Glitch (FIXED VERSION)
+-- Исправлены ошибки с Disconnect и nil values
 --============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -43,6 +43,11 @@ local enabled = false
 local axisModel
 local axisParts = {}
 
+-- Переменные для хранения подключений событий (чтобы правильно их отключать)
+local diedConn = nil
+local ancestryConn = nil
+local animPlayedConn = nil
+
 local Emote = {
     active = false,
     glitch = false,
@@ -54,6 +59,7 @@ local Emote = {
     desyncActive = false,
     desyncOffset = Vector3.new(0,0,0),
     desyncTarget = Vector3.new(0,0,0),
+    dir = Vector3.new(0,0,-1) -- Добавлено начальное значение
 }
 
 --==================== GUI ====================
@@ -61,7 +67,7 @@ local gui = Instance.new("ScreenGui")
 gui.Name = "ComAxisGui"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
-gui.DisplayOrder = 10
+gui.DisplayOrder = 1000 -- Повысил приоритет
 gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
 local panel = Instance.new("Frame")
@@ -76,7 +82,7 @@ button.Name = "Toggle"
 button.Size = UDim2.new(1, 0, 0, 42)
 button.Text = "COM OFF"
 button.TextSize = 16
-button.Font = Enum.Font.SourceSans
+button.Font = Enum.Font.SourceSansBold
 button.TextColor3 = Color3.new(1, 1, 1)
 button.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
 button.AutoButtonColor = false
@@ -139,6 +145,7 @@ local moved = false
 local dragStart, panelStart
 
 local function clampPanel()
+    if not workspace.CurrentCamera then return end
     local vp = workspace.CurrentCamera.ViewportSize
     local x = math.clamp(panel.AbsolutePosition.X, 0, vp.X - panel.AbsoluteSize.X)
     local y = math.clamp(panel.AbsolutePosition.Y, 0, vp.Y - panel.AbsoluteSize.Y)
@@ -226,6 +233,9 @@ end
 
 local function updateAxis()
     if not root or not root.Parent then return end
+    -- Проверка наличия осей перед обновлением
+    if #axisParts == 0 then return end
+    
     local cf = CFrame.new(root.AssemblyCenterOfMass) * root.CFrame.Rotation
     for _, part in ipairs(axisParts) do
         part.CFrame = cf
@@ -234,6 +244,7 @@ end
 
 --==================== ПРОВЕРКА ЛЮБОГО ПРЕДМЕТА ====================
 local function hasAnyTool()
+    if not char then return false end
     local containers = { char, LocalPlayer:FindFirstChild("Backpack") }
     for _, container in ipairs(containers) do
         if container then
@@ -275,7 +286,8 @@ local function triggerDesync()
     -- Дополнительный импульс
     if root then
         local look = root.CFrame.LookVector
-        root.AssemblyLinearVelocity = Vector3.new(look.X * 50, 0, look.Z * 50)
+        -- Используем RootVelocity вместо AssemblyLinearVelocity для лучшей совместимости с физикой
+        root.Velocity = Vector3.new(look.X * 50, root.Velocity.Y, look.Z * 50)
     end
     
     refreshStatus()
@@ -309,7 +321,8 @@ local function stopGlitch()
     end
 
     if root and root.Parent then
-        root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
+        -- Сброс скорости по X/Z, оставляем Y (гравитация)
+        root.Velocity = Vector3.new(0, root.Velocity.Y, 0)
     end
 
     refreshStatus()
@@ -334,7 +347,7 @@ local function startGlitch(track)
     Emote.speed = Emote.baseSpeed
     Emote.lastBoost = os.clock()
 
-    local v = root.AssemblyLinearVelocity
+    local v = root.Velocity
     local dir = Vector3.new(v.X, 0, v.Z)
     if dir.Magnitude < 1 then
         local look = root.CFrame.LookVector
@@ -384,21 +397,36 @@ end
 
 --==================== ПРИВЯЗКА К ПЕРСОНАЖУ ====================
 local function unbindCharacter()
-    if char then
-        char:FindFirstChild("Humanoid"):Died:Disconnect()
-    end
+    -- Безопасное отключение всех событий
+    if diedConn then diedConn:Disconnect(); diedConn = nil end
+    if ancestryConn then ancestryConn:Disconnect(); ancestryConn = nil end
+    if animPlayedConn then animPlayedConn:Disconnect(); animPlayedConn = nil end
+    
+    char = nil
+    root = nil
+    humanoid = nil
+    animator = nil
 end
 
 local function bindCharacter(newChar)
-    unbindCharacter()
+    unbindCharacter() -- Сначала очищаем старое
     stopGlitch()
 
     char = newChar
-    root = newChar:WaitForChild("HumanoidRootPart")
-    humanoid = newChar:WaitForChild("Humanoid")
-    animator = humanoid:FindFirstChildOfClass("Animator") or humanoid:WaitForChild("Animator")
+    
+    -- Ждем компоненты с таймаутом, чтобы избежать бесконечного ожидания
+    root = newChar:WaitForChild("HumanoidRootPart", 5)
+    humanoid = newChar:WaitForChild("Humanoid", 5)
+    
+    if not root or not humanoid then
+        warn("[ComAxis] Не удалось найти HumanoidRootPart или Humanoid")
+        return
+    end
 
-    humanoid.Died:Connect(function()
+    animator = humanoid:FindFirstChildOfClass("Animator") or humanoid:WaitForChild("Animator", 5)
+
+    -- Подключаем событие смерти и СОХРАНЯЕМ его
+    diedConn = humanoid.Died:Connect(function()
         stopGlitch()
         enabled = false
         button.Text = "COM OFF"
@@ -406,30 +434,34 @@ local function bindCharacter(newChar)
         refreshStatus()
     end)
 
-    newChar.AncestryChanged:Connect(function()
+    -- Подключаем событие изменения родителя и СОХРАНЯЕМ его
+    ancestryConn = newChar.AncestryChanged:Connect(function()
         if not newChar:IsDescendantOf(workspace) then
             stopGlitch()
         end
     end)
 
-    animator.AnimationPlayed:Connect(function(track)
-        if not CONFIG.GLITCH_ENABLED then return end
-        if not enabled then return end
+    if animator then
+        -- Подключаем событие анимации и СОХРАНЯЕМ его
+        animPlayedConn = animator.AnimationPlayed:Connect(function(track)
+            if not CONFIG.GLITCH_ENABLED then return end
+            if not enabled then return end
 
-        local moon = isMoonwalk(track)
-        if not moon then return end
+            local moon = isMoonwalk(track)
+            if not moon then return end
 
-        if Emote.active then
-            -- Макрос ретриггерит → копим инерцию
-            if Emote.glitch then
-                Emote.speed = math.min(Emote.speed + CONFIG.INERTIA_PER_BOOST, CONFIG.INERTIA_MAX)
-                Emote.lastBoost = os.clock()
+            if Emote.active then
+                -- Макрос ретриггерит → копим инерцию
+                if Emote.glitch then
+                    Emote.speed = math.min(Emote.speed + CONFIG.INERTIA_PER_BOOST, CONFIG.INERTIA_MAX)
+                    Emote.lastBoost = os.clock()
+                end
+                return
             end
-            return
-        end
 
-        startGlitch(track)
-    end)
+            startGlitch(track)
+        end)
+    end
 end
 
 LocalPlayer.CharacterAdded:Connect(bindCharacter)
@@ -455,7 +487,11 @@ RunService.RenderStepped:Connect(function(dt)
         end
 
         Emote.velocity.Velocity = Emote.dir * Emote.speed
-        root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
+        
+        -- Удерживаем персонажа в воздухе/движении, сбрасывая вертикальную скорость только если нужно
+        -- Но лучше просто применять BodyVelocity, он сам справится. 
+        -- Однако для стабильности часто сбрасывают Y вручную:
+        root.Velocity = Vector3.new(0, root.Velocity.Y, 0)
         
         -- Десинк
         if Emote.desyncActive then
@@ -510,6 +546,7 @@ end
 local function cleanup()
     stopGlitch()
     destroyAxis()
+    unbindCharacter() -- Важно отключить события при выходе
     if gui then
         gui:Destroy()
     end
