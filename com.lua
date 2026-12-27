@@ -608,3 +608,6 @@ local function cleanup()
 end
 
 game:BindToClose(cleanup)
+GLITCH_DESYNC_ENABLED = true,                    -- Вкл/выкл
+GLITCH_DESYNC_OFFSET  = Vector3.new(0, 0, -8),  -- Смещение (X, Y, Z)
+GLITCH_DESYNC_SMOOTH  = 5,                       -- Скорость интерполяции (1-10)
