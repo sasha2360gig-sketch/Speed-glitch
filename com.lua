@@ -1,16 +1,20 @@
-local player = game:GetService("Players").LocalPlayer
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local player = Players.LocalPlayer
 
--- Переменные состояния
-local character
 local rootPart
 local enabled = false
-local axisModel -- Модель для осей
+local axisModel
+local xAxis, yAxis, zAxis
+
+-- === Настройки ===
+local LENGTH = 3    -- длина лучей
+local THICK = 0.2   -- толщина
 
 -- === GUI ===
 local gui = Instance.new("ScreenGui")
+gui.Name = "COM_Axes_GUI"
 gui.ResetOnSpawn = false
-gui.Name = "AxisGUI"
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local button = Instance.new("TextButton")
@@ -23,27 +27,23 @@ button.Font = Enum.Font.GothamBold
 button.TextSize = 16
 button.Parent = gui
 
--- === Функции ===
+-- === Видимость (у Model нет Enabled, прячем через Parent) ===
+local function setVisible(v)
+    if axisModel then
+        axisModel.Parent = v and workspace or nil
+    end
+end
 
--- Обновление переменных персонажа
+-- === Персонаж ===
 local function updateCharacter(char)
-    character = char
-    if char then
-        rootPart = char:WaitForChild("HumanoidRootPart")
-        
-        -- Если персонаж умер, выключаем оси
-        local humanoid = char:FindFirstChildOfClass("Humanoid")
-        if humanoid then
-            humanoid.Died:Connect(function()
-                enabled = false
-                button.Text = "COM OFF"
-                if axisModel then
-                    axisModel.Enabled = false
-                end
-            end)
-        end
-    else
-        rootPart = nil
+    rootPart = char:WaitForChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        hum.Died:Connect(function()
+            enabled = false
+            button.Text = "COM OFF"
+            setVisible(false)
+        end)
     end
 end
 
@@ -52,15 +52,14 @@ if player.Character then
     updateCharacter(player.Character)
 end
 
--- Создание модели осей (выполняется один раз)
-local function createAxisModel()
-    if axisModel then return end -- Уже создана
-    
+-- === Создание осей (один раз) ===
+local function createAxes()
+    if axisModel then return end
+
     axisModel = Instance.new("Model")
     axisModel.Name = "COM_Axes"
-    axisModel.Parent = workspace
-    
-    local function makeAxis(size, color, name)
+
+    local function makePart(name, size, color)
         local p = Instance.new("Part")
         p.Name = name
         p.Size = size
@@ -68,65 +67,39 @@ local function createAxisModel()
         p.Material = Enum.Material.Neon
         p.Anchored = true
         p.CanCollide = false
+        p.CanQuery = false   -- чтобы не мешать raycast'ам игры
+        p.CanTouch = false
         p.CastShadow = false
         p.Parent = axisModel
         return p
     end
 
-    -- Создаем три оси. Они будут позиционироваться относительно центра в RenderStepped
-    -- X (Красный) - горизонтально
-    makeAxis(Vector3.new(3, 0.2, 0.2), Color3.fromRGB(255, 0, 0), "X_Axis")
-    -- Y (Зеленый) - вертикально  
-    makeAxis(Vector3.new(0.2, 3, 0.2), Color3.fromRGB(0, 255, 0), "Y_Axis")
-    -- Z (Синий) - глубина
-    makeAxis(Vector3.new(0.2, 0.2, 3), Color3.fromRGB(0, 0, 255), "Z_Axis")
+    -- Цвета и направления как на видео:
+    -- зелёный — вправо, красный — вниз, синий — вперёд
+    xAxis = makePart("X_Axis", Vector3.new(LENGTH, THICK, THICK), Color3.fromRGB(0, 255, 0))
+    yAxis = makePart("Y_Axis", Vector3.new(THICK, LENGTH, THICK), Color3.fromRGB(255, 0, 0))
+    zAxis = makePart("Z_Axis", Vector3.new(THICK, THICK, LENGTH), Color3.fromRGB(0, 0, 255))
 end
 
--- Основной цикл обновления
+-- === Обновление каждый кадр ===
 RunService.RenderStepped:Connect(function()
-    if enabled and rootPart and axisModel then
-        -- Получаем позицию центра масс и чистое вращение
-        local pos = rootPart.AssemblyCenterOfMass
-        local rot = rootPart.CFrame.Rotation 
-        
-        -- Базовый CFrame в центре персонажа с его поворотом
-        local baseCFrame = CFrame.new(pos) * rot
-        
-        -- Применяем к каждой оси с небольшим смещением от центра, чтобы они образовали крест
-        -- Смещение нужно, чтобы оси не перекрывали друг друга в центре
-        local offset = 0.5 
-        
-        local xAxis = axisModel:FindFirstChild("X_Axis")
-        local yAxis = axisModel:FindFirstChild("Y_Axis") 
-        local zAxis = axisModel:FindFirstChild("Z_Axis")
-        
-        if xAxis and yAxis and zAxis then
-            -- X ось: смещаем влево/вправо по локальной X
-            xAxis.CFrame = baseCFrame * CFrame.new(offset, 0, 0)
-            
-            -- Y ось: смещаем вверх/вниз по локальной Y  
-            yAxis.CFrame = baseCFrame * CFrame.new(0, offset, 0)
-            
-            -- Z ось: смещаем вперед/назад по локальной Z
-            zAxis.CFrame = baseCFrame * CFrame.new(0, 0, offset)
-        end
-    end
+    if not enabled or not rootPart or not rootPart.Parent or not axisModel then return end
+
+    -- Центр масс + поворот персонажа
+    local base = CFrame.new(rootPart.AssemblyCenterOfMass) * rootPart.CFrame.Rotation
+    local h = LENGTH / 2  -- луч начинается ровно в центре масс
+
+    xAxis.CFrame = base * CFrame.new(h, 0, 0)   -- вправо
+    yAxis.CFrame = base * CFrame.new(0, -h, 0)  -- вниз
+    zAxis.CFrame = base * CFrame.new(0, 0, -h)  -- вперёд
 end)
 
--- Обработчик кнопки
+-- === Кнопка ===
 button.MouseButton1Click:Connect(function()
     enabled = not enabled
-    
+    button.Text = enabled and "COM ON" or "COM OFF"
     if enabled then
-        button.Text = "ON"
-        createAxisModel() -- Создаем модель если её нет
-        if axisModel then
-            axisModel.Enabled = true
-        end
-    else
-        button.Text = "COM OFF"
-        if axisModel then
-            axisModel.Enabled = false
-        end
+        createAxes()
     end
+    setVisible(enabled)
 end)
