@@ -4,34 +4,31 @@ local UserInputService = game:GetService("UserInputService")
 
 local player = Players.LocalPlayer
 local character, root, humanoid, animator
-local comEnabled = false
+local comEnabled = true
 local glitchFixEnabled = true
 
--- Оптимальные настройки под античит MM2 (выше 35 возможны откаты сервером)
-local GLITCH_SPEED = 33
-local ACCEL_RATE = 0.35
+-- Настройки
+local GLITCH_SPEED = 33        -- Безопасная скорость под MM2
+local ACCEL_RATE = 0.4         -- Плавность набора скорости
+local CROSS_FORWARD_OFFSET = 6 -- Насколько студов крест смещается вперёд при десинке
+local EMOTE_HALF_POINT = 0.45  -- Половина пути эмоции (0.45 = 45%)
 
 local axisModel, renderConn
 local originalFriction = {}
+local standardAnimIds = {}
+local isDesynced = false
 
--- Список стандартных анимаций, которые НЕ являются эмоциями
-local DEFAULT_ANIMS = {
-	["walk"] = true, ["run"] = true, ["jump"] = true,
-	["fall"] = true, ["idle"] = true, ["climb"] = true, ["swim"] = true
-}
-
--- Создание интерфейса
+-- Интерфейс
 local gui = Instance.new("ScreenGui")
-gui.Name = "MM2_COM_EmoteGlitch"
+gui.Name = "MM2_V3_EmoteDesync"
 gui.ResetOnSpawn = false
 gui.Parent = gethui and gethui() or game:GetService("CoreGui") or player:WaitForChild("PlayerGui")
 
--- Кнопка центра масс
 local comButton = Instance.new("TextButton")
-comButton.Size = UDim2.new(0, 160, 0, 36)
+comButton.Size = UDim2.new(0, 175, 0, 36)
 comButton.Position = UDim2.new(0, 10, 0, 10)
-comButton.Text = "COM: OFF"
-comButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+comButton.Text = "COM: ON"
+comButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
 comButton.TextColor3 = Color3.new(1, 1, 1)
 comButton.Font = Enum.Font.SourceSansBold
 comButton.TextSize = 15
@@ -39,11 +36,10 @@ comButton.Draggable = true
 comButton.Active = true
 comButton.Parent = gui
 
--- Кнопка спид глитча для MM2
 local glitchButton = Instance.new("TextButton")
-glitchButton.Size = UDim2.new(0, 160, 0, 36)
+glitchButton.Size = UDim2.new(0, 175, 0, 36)
 glitchButton.Position = UDim2.new(0, 10, 0, 52)
-glitchButton.Text = "MM2 GLITCH [Z]: ON"
+glitchButton.Text = "EMOTE DESYNC [Z]: ON"
 glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
 glitchButton.TextColor3 = Color3.new(1, 1, 1)
 glitchButton.Font = Enum.Font.SourceSansBold
@@ -63,18 +59,43 @@ local function cleanupAxis()
 	end
 end
 
--- Определение активной эмоции (включая кастомные эмоции из инвентаря MM2)
-local function isPlayingEmote()
-	if not animator then return false end
+-- Кэш стандартных анимаций
+local function cacheStandardAnimations(char)
+	table.clear(standardAnimIds)
+	local animateScript = char:FindFirstChild("Animate")
+	if not animateScript then return end
+
+	for _, child in ipairs(animateScript:GetDescendants()) do
+		if child:IsA("Animation") and child.AnimationId ~= "" then
+			standardAnimIds[child.AnimationId] = true
+		end
+	end
+end
+
+-- Возвращает активный трек купленной эмоции (Moonwalk и др.)
+local function getActiveBoughtEmoteTrack()
+	if not animator then return nil end
 	for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-		if track.IsPlaying then
-			local name = track.Name:lower()
-			-- Исключаем базовые движения и анимации держания ножа/пистолета
-			if not DEFAULT_ANIMS[name] and not name:find("tool") and not name:find("hold") then
-				if track.Priority == Enum.AnimationPriority.Action or track.Priority == Enum.AnimationPriority.Movement then
-					return true
+		if track.IsPlaying and track.Animation then
+			local animId = track.Animation.AnimationId
+			local animName = track.Name:lower()
+
+			if animId ~= "" and not standardAnimIds[animId] then
+				if not animName:find("tool") and not animName:find("knife") and not animName:find("gun") then
+					return track
 				end
 			end
+		end
+	end
+	return nil
+end
+
+-- Проверка, держит ли персонаж предмет (Tool) в руках
+local function hasEquippedTool()
+	if not character then return false end
+	for _, item in ipairs(character:GetChildren()) do
+		if item:IsA("Tool") then
+			return true
 		end
 	end
 	return false
@@ -97,25 +118,6 @@ local function setSlippery(state)
 	if not state then
 		table.clear(originalFriction)
 	end
-end
-
-local function updateCharacter(char)
-	character = char
-	root = char:WaitForChild("HumanoidRootPart")
-	humanoid = char:WaitForChild("Humanoid")
-	animator = humanoid:WaitForChild("Animator")
-	table.clear(originalFriction)
-
-	humanoid.Died:Connect(function()
-		comEnabled = false
-		comButton.Text = "COM: OFF"
-		cleanupAxis()
-	end)
-end
-
-player.CharacterAdded:Connect(updateCharacter)
-if player.Character then
-	updateCharacter(player.Character)
 end
 
 local function createAxis()
@@ -143,6 +145,12 @@ local function createAxis()
 			local pos = root.AssemblyCenterOfMass
 			local rot = root.CFrame - root.Position
 			local cf = CFrame.new(pos) * rot
+
+			-- Крест смещается вперёд ТОЛЬКО в момент активного десинка
+			if isDesynced then
+				cf = cf * CFrame.new(0, 0, -CROSS_FORWARD_OFFSET)
+			end
+
 			x.CFrame = cf
 			y.CFrame = cf
 			z.CFrame = cf
@@ -150,12 +158,56 @@ local function createAxis()
 	end)
 end
 
--- Цикл физического скольжения под MM2
+local function updateCharacter(char)
+	character = char
+	root = char:WaitForChild("HumanoidRootPart")
+	humanoid = char:WaitForChild("Humanoid")
+	animator = humanoid:WaitForChild("Animator")
+	table.clear(originalFriction)
+	isDesynced = false
+
+	task.defer(function()
+		cacheStandardAnimations(char)
+	end)
+
+	if comEnabled then
+		createAxis()
+	end
+
+	humanoid.Died:Connect(function()
+		isDesynced = false
+		cleanupAxis()
+	end)
+end
+
+player.CharacterAdded:Connect(updateCharacter)
+if player.Character then
+	updateCharacter(player.Character)
+end
+
+-- Основной цикл: проверка десинка и физика скольжения
 local wasSliding = false
 RunService.Heartbeat:Connect(function()
 	if not (root and root.Parent and humanoid and humanoid.Health > 0) then return end
 
-	if glitchFixEnabled and isPlayingEmote() and humanoid.MoveDirection.Magnitude > 0 then
+	local emoteTrack = glitchFixEnabled and getActiveBoughtEmoteTrack() or nil
+	local equipped = hasEquippedTool()
+
+	-- Десинк включается только когда на половине эмоции достаётся предмет
+	if emoteTrack and equipped then
+		local len = emoteTrack.Length
+		local progress = (len > 0) and (emoteTrack.TimePosition / len) or 0.5
+
+		if progress >= EMOTE_HALF_POINT then
+			isDesynced = true
+		end
+	elseif not equipped then
+		-- Когда предмет убран из рук — десинк отключается, крест возвращается в персонажа
+		isDesynced = false
+	end
+
+	-- Физика скольжения (работает во время эмоции или активного десинка)
+	if (emoteTrack or isDesynced) and humanoid.MoveDirection.Magnitude > 0 then
 		if not wasSliding then
 			setSlippery(true)
 			wasSliding = true
@@ -180,12 +232,13 @@ end)
 local function toggleGlitch()
 	glitchFixEnabled = not glitchFixEnabled
 	if glitchFixEnabled then
-		glitchButton.Text = "MM2 GLITCH [Z]: ON"
+		glitchButton.Text = "EMOTE DESYNC [Z]: ON"
 		glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
 	else
-		glitchButton.Text = "MM2 GLITCH [Z]: OFF"
+		glitchButton.Text = "EMOTE DESYNC [Z]: OFF"
 		glitchButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
 		setSlippery(false)
+		isDesynced = false
 		wasSliding = false
 	end
 end
@@ -194,16 +247,17 @@ comButton.MouseButton1Click:Connect(function()
 	comEnabled = not comEnabled
 	if comEnabled then
 		comButton.Text = "COM: ON"
+		comButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
 		createAxis()
 	else
 		comButton.Text = "COM: OFF"
+		comButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
 		cleanupAxis()
 	end
 end)
 
 glitchButton.MouseButton1Click:Connect(toggleGlitch)
 
--- Быстрое переключение на клавишу Z
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if not gameProcessed and input.KeyCode == Enum.KeyCode.Z then
 		toggleGlitch()
