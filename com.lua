@@ -9,16 +9,14 @@ local comEnabled = true
 local glitchFixEnabled = true
 
 -- Настройки скорости и разблокировки от макроса
-local BASE_GLITCH_SPEED = 24     -- Стартовая скорость при входе в глитч
-local NORMAL_ACCEL = 0.85        -- Набор оборотов без макроса до предела 76
-local NORMAL_CAP = 76            -- Стандартный предел скорости без макроса
-
-local UNLOCKED_MAX_SPEED = 150   -- Разблокированный предел скорости при работе вашего макроса
-local MACRO_ACCEL = 2.4          -- Ускорение сверх 76 за каждый тик вашего макроса
-local MACRO_DECAY = 0.95         -- Плавный возврат к 76, когда макрос выключен
-
-local CROSS_FORWARD_OFFSET = 6   -- Смещение креста вперёд при десинке
-local EMOTE_HALF_POINT = 0.45    -- Половина пути эмоции
+local BASE_GLITCH_SPEED = 24
+local NORMAL_ACCEL = 0.85
+local NORMAL_CAP = 76
+local UNLOCKED_MAX_SPEED = 150
+local MACRO_ACCEL = 2.4
+local MACRO_DECAY = 0.95
+local CROSS_FORWARD_OFFSET = 6
+local EMOTE_HALF_POINT = 0.45
 
 local axisModel, renderConn
 local originalFriction = {}
@@ -26,12 +24,14 @@ local standardAnimIds = {}
 local isDesynced = false
 local currentSpeed = BASE_GLITCH_SPEED
 local lastCamLook = Vector3.new(0, 0, -1)
+local macroInputPulse = 0
+local wasSliding = false
 
--- Интерфейс
+-- Интерфейс (через PlayerGui, как в вашем рабочем варианте)
 local gui = Instance.new("ScreenGui")
 gui.Name = "MM2_V3_SpeedUnlocker"
 gui.ResetOnSpawn = false
-gui.Parent = gethui and gethui() or game:GetService("CoreGui") or player:WaitForChild("PlayerGui")
+gui.Parent = player:WaitForChild("PlayerGui")
 
 local comButton = Instance.new("TextButton")
 comButton.Size = UDim2.new(0, 210, 0, 36)
@@ -98,7 +98,6 @@ local function getActiveBoughtEmoteTrack()
 		if track.IsPlaying and track.Animation then
 			local animId = track.Animation.AnimationId
 			local animName = track.Name:lower()
-
 			if animId ~= "" and not standardAnimIds[animId] then
 				if not animName:find("tool") and not animName:find("knife") and not animName:find("gun") then
 					return track
@@ -124,11 +123,7 @@ local function freezeWalkAnimations(freeze)
 	for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
 		local name = track.Name:lower()
 		if name:find("walk") or name:find("run") then
-			if freeze then
-				track:AdjustSpeed(0)
-			else
-				track:AdjustSpeed(1)
-			end
+			track:AdjustSpeed(freeze and 0 or 1)
 		end
 	end
 end
@@ -184,12 +179,9 @@ local function createAxis()
 			local pos = root.AssemblyCenterOfMass
 			local rot = root.CFrame - root.Position
 			local cf = CFrame.new(pos) * rot
-
-			-- Крест смещается вперёд только при активном десинке
 			if isDesynced then
 				cf = cf * CFrame.new(0, 0, -CROSS_FORWARD_OFFSET)
 			end
-
 			x.CFrame = cf
 			y.CFrame = cf
 			z.CFrame = cf
@@ -234,9 +226,6 @@ if player.Character then
 	updateCharacter(player.Character)
 end
 
--- Отслеживание тиков вашего внешнего макроса (без добавления самого макроса)
-local macroInputPulse = 0
-
 local function toggleGlitch()
 	glitchFixEnabled = not glitchFixEnabled
 	if glitchFixEnabled then
@@ -258,7 +247,6 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		return
 	end
 
-	-- Детект работы вашего макроса (Shift, Ctrl, I/O, A/D, боковые кнопки мыши)
 	if input.KeyCode == Enum.KeyCode.A or input.KeyCode == Enum.KeyCode.D
 		or input.KeyCode == Enum.KeyCode.LeftShift or input.KeyCode == Enum.KeyCode.RightShift
 		or input.KeyCode == Enum.KeyCode.LeftControl
@@ -271,21 +259,17 @@ end)
 
 UserInputService.InputChanged:Connect(function(input, gameProcessed)
 	if gameProcessed then return end
-	-- Детект макроса через колесо мыши (Scroll / Zoom)
 	if input.UserInputType == Enum.UserInputType.MouseWheel then
 		macroInputPulse = math.min(macroInputPulse + 2, 6)
 	end
 end)
 
--- Основной цикл: набор скорости до 76 -> разблокировка свыше 76 при работе вашего макроса
-local wasSliding = false
 RunService.Heartbeat:Connect(function()
 	if not (root and root.Parent and humanoid and humanoid.Health > 0) then return end
 
 	local emoteTrack = glitchFixEnabled and getActiveBoughtEmoteTrack() or nil
 	local equipped = hasEquippedTool()
 
-	-- 1. Активация десинка на половине эмоции при доставании предмета
 	if emoteTrack and equipped then
 		local len = emoteTrack.Length
 		local progress = (len > 0) and (emoteTrack.TimePosition / len) or 0.5
@@ -296,7 +280,6 @@ RunService.Heartbeat:Connect(function()
 		isDesynced = false
 	end
 
-	-- 2. Проверка активности вашего макроса (резкие повороты камеры/Shift-Lock или ввод)
 	local cam = workspace.CurrentCamera
 	local currentLook = cam and cam.CFrame.LookVector or root.CFrame.LookVector
 	local dot = math.clamp(lastCamLook:Dot(currentLook), -1, 1)
@@ -314,16 +297,40 @@ RunService.Heartbeat:Connect(function()
 		freezeWalkAnimations(true)
 
 		if macroDetected then
-			-- Ваш макрос разблокирует лимит 76 и разгоняет игрока дальше (до 150)
 			currentSpeed = math.min(currentSpeed + MACRO_ACCEL, UNLOCKED_MAX_SPEED)
 			macroInputPulse = math.max(macroInputPulse - 0.6, 0)
 		else
 			if currentSpeed < NORMAL_CAP then
-				-- Без макроса обороты сами растут и упираются в предел 76
 				currentSpeed = math.min(currentSpeed + NORMAL_ACCEL, NORMAL_CAP)
 			elseif currentSpeed > NORMAL_CAP then
-				-- Если макрос отпущен, скорость плавно возвращается обратно к пределу 76
 				currentSpeed = math.max(NORMAL_CAP, currentSpeed * MACRO_DECAY)
 			end
 		end
 
+		if rootJoint and defaultRootC0 then
+			local ratio = math.clamp((currentSpeed - BASE_GLITCH_SPEED) / (UNLOCKED_MAX_SPEED - BASE_GLITCH_SPEED), 0, 1)
+			local tiltAngle = math.rad(28 * ratio)
+			local wobble = math.sin(tick() * 32) * math.rad(5 * ratio)
+			rootJoint.C0 = defaultRootC0 * CFrame.Angles(tiltAngle, wobble, -wobble)
+		end
+
+		local moveDir = humanoid.MoveDirection
+		local currentVel = root.AssemblyLinearVelocity
+
+		if moveDir.Magnitude > 0 then
+			local flatDir = Vector3.new(moveDir.X, 0, moveDir.Z).Unit
+			root.AssemblyLinearVelocity = Vector3.new(flatDir.X * currentSpeed, currentVel.Y, flatDir.Z * currentSpeed)
+		elseif currentSpeed > BASE_GLITCH_SPEED + 2 then
+			local flatLook = Vector3.new(currentLook.X, 0, currentLook.Z).Unit
+			root.AssemblyLinearVelocity = Vector3.new(flatLook.X * currentSpeed, currentVel.Y, flatLook.Z * currentSpeed)
+		end
+
+		if currentSpeed > NORMAL_CAP + 1 then
+			glitchButton.Text = "SG [Z]: UNLOCKED | " .. math.floor(currentSpeed)
+			glitchButton.BackgroundColor3 = Color3.fromRGB(160, 50, 30)
+		else
+			glitchButton.Text = "SG [Z]: ON | SPD: " .. math.floor(currentSpeed)
+			glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
+		end
+	else
+		if wasSliding then
