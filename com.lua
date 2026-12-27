@@ -7,14 +7,17 @@ local humanoid
 local animator
 
 local comEnabled = false
-local sgEnabled = false
-local speedBoost = 38 -- скорость спидглитча (можно менять)
+local macroEnabled = false
+local desyncActive = false
+local anchorCFrame = nil
+
+local macroSpeed = 55 -- сила разгона макросом в прыжке
 
 local axisModel
 local axisConn
-local sgConn
+local macroConn
+local toolConn
 
--- Стандартные анимации Roblox, которые НЕ считаются эмоциями
 local defaultAnimNames = {
 	["animation"] = true,
 	["idle"] = true,
@@ -33,7 +36,7 @@ local defaultAnimNames = {
 
 -- GUI
 local gui = Instance.new("ScreenGui")
-gui.Name = "ComAndSpeedGlitchGui"
+gui.Name = "ComMacroSgGui"
 gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
@@ -48,7 +51,7 @@ comButton.Parent = gui
 local sgButton = Instance.new("TextButton")
 sgButton.Size = UDim2.new(0, 125, 0, 40)
 sgButton.Position = UDim2.new(0, 10, 0, 56)
-sgButton.Text = "SG: OFF"
+sgButton.Text = "MACRO SG: OFF"
 sgButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
 sgButton.TextColor3 = Color3.new(1, 1, 1)
 sgButton.Parent = gui
@@ -72,7 +75,11 @@ local function isPlayingEmote()
 		if track.IsPlaying then
 			local name = string.lower(track.Name)
 			local priority = track.Priority
-			if not defaultAnimNames[name] or priority == Enum.AnimationPriority.Action or priority == Enum.AnimationPriority.Action2 or priority == Enum.AnimationPriority.Action3 or priority == Enum.AnimationPriority.Action4 then
+			if not defaultAnimNames[name]
+				or priority == Enum.AnimationPriority.Action
+				or priority == Enum.AnimationPriority.Action2
+				or priority == Enum.AnimationPriority.Action3
+				or priority == Enum.AnimationPriority.Action4 then
 				return true
 			end
 		end
@@ -85,9 +92,36 @@ local function updateCharacter(char)
 	root = char:WaitForChild("HumanoidRootPart")
 	humanoid = char:WaitForChild("Humanoid")
 	animator = humanoid:WaitForChild("Animator")
+	desyncActive = false
+	anchorCFrame = nil
+
+	if toolConn then
+		toolConn:Disconnect()
+		toolConn = nil
+	end
+
+	-- Отслеживаем момент, когда во время эмоции достаётся предмет (как табличка GG на скрине)
+	toolConn = char.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") and root and root.Parent then
+			if isPlayingEmote() then
+				desyncActive = true
+				anchorCFrame = CFrame.new(root.AssemblyCenterOfMass) * root.CFrame.Rotation
+			end
+		end
+	end)
+
+	-- Сброс фиксации, если убрали предмет
+	char.ChildRemoved:Connect(function(child)
+		if child:IsA("Tool") then
+			desyncActive = false
+			anchorCFrame = nil
+		end
+	end)
 
 	humanoid.Died:Connect(function()
 		comEnabled = false
+		desyncActive = false
+		anchorCFrame = nil
 		comButton.Text = "COM OFF"
 		destroyAxis()
 	end)
@@ -98,7 +132,7 @@ if player.Character then
 	updateCharacter(player.Character)
 end
 
--- Старый крестик центра масс
+-- Оригинальный крестик центра масс
 local function createAxis()
 	destroyAxis()
 
@@ -125,25 +159,47 @@ local function createAxis()
 		if not comEnabled or not root or not root.Parent then
 			return
 		end
-		local pos = root.AssemblyCenterOfMass
-		local rot = root.CFrame.Rotation
-		local cf = CFrame.new(pos) * rot
+
+		-- Если эмоция закончилась — возвращаем крест к персонажу
+		if desyncActive and not isPlayingEmote() then
+			desyncActive = false
+			anchorCFrame = nil
+		end
+
+		local cf
+		if desyncActive and anchorCFrame then
+			cf = anchorCFrame
+		else
+			local pos = root.AssemblyCenterOfMass
+			local rot = root.CFrame.Rotation
+			cf = CFrame.new(pos) * rot
+		end
+
 		x.CFrame = cf
 		y.CFrame = cf
 		z.CFrame = cf
 	end)
 end
 
--- Цикл спидглитча при активной эмоции
-sgConn = RunService.Heartbeat:Connect(function(dt)
-	if not sgEnabled or not root or not root.Parent or not humanoid then
+-- Встроенный макрос разгона, когда поймал тайминг (эмоция + предмет) и прыгаешь
+macroConn = RunService.Heartbeat:Connect(function(dt)
+	if not macroEnabled or not root or not root.Parent or not humanoid then
 		return
 	end
 
-	if isPlayingEmote() then
+	if desyncActive and isPlayingEmote() then
+		local state = humanoid:GetState()
+		local inAir = (state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall)
 		local moveDir = humanoid.MoveDirection
-		if moveDir.Magnitude > 0 then
-			root.CFrame = root.CFrame + (moveDir * speedBoost * dt)
+
+		if inAir and moveDir.Magnitude > 0 then
+			local vel = root.AssemblyLinearVelocity
+			root.AssemblyLinearVelocity = Vector3.new(
+				moveDir.X * macroSpeed,
+				vel.Y,
+				moveDir.Z * macroSpeed
+			)
+			root.CFrame = root.CFrame + (moveDir * (macroSpeed * 0.35) * dt)
 		end
 	end
 end)
@@ -160,10 +216,6 @@ comButton.MouseButton1Click:Connect(function()
 end)
 
 sgButton.MouseButton1Click:Connect(function()
-	sgEnabled = not sgEnabled
-	if sgEnabled then
-		sgButton.Text = "SG: ON"
-	else
-		sgButton.Text = "SG: OFF"
-	end
+	macroEnabled = not macroEnabled
+	sgButton.Text = macroEnabled and "MACRO SG: ON" or "MACRO SG: OFF"
 end)
