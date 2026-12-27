@@ -9,16 +9,16 @@ local AXIS_THICK = 0.15
 
 -- Включить десинк (скольжение) для всех эмоций
 local DESYNC_ENABLED = true   
-local DESYNC_SPEED   = 55     -- скорость скольжения, studs/s
+local DESYNC_SPEED   = 55     -- скорость обычного десинка
 
 -- Включить спид-глитч для Moonwalk
 local GLITCH_ENABLED   = true  
-local GLITCH_TOOL_NAME = "gg"  -- часть имени предмета-таблички
-local REQUIRE_TOOL     = false -- ИЗМЕНЕНО: поставьте true, если хотите требовать предмет "gg"
-local GLITCH_SPEED     = 120   -- скорость глитча, studs/s
+local GLITCH_TOOL_NAME = "gg"  -- часть имени предмета-таблички (как на видео)
+local REQUIRE_TOOL     = false -- ИЗМЕНЕНО: поставьте true, если хотите ТРЕБОВАТЬ предмет "gg" для глитча
+local GLITCH_SPEED     = 120   -- скорость глитча (как на видео)
 local GLITCH_WALKSPEED = 60    -- WalkSpeed на время глитча
 
--- Названия анимаций для точного определения
+-- Названия анимаций
 local EMOTE_NAMES  = { Moonwalk = true, Shuffle = true, Floss = true }
 local ANY_ACTION   = true      -- Считать любые Action-анимации эмоциями
 
@@ -33,6 +33,7 @@ local glitchActive = false
 local emoteTrack
 local emoteDir = Vector3.new(0, 0, -1)
 local savedWalkSpeed
+local bodyVelocity -- Для плавного скольжения
 
 --==================== GUI ====================
 local gui = Instance.new("ScreenGui")
@@ -158,7 +159,6 @@ end
 
 local function updateAxis()
 	if not root or not root.Parent then return end
-	-- Используем AssemblyCenterOfMass для более точного позиционирования центра
 	local cf = CFrame.new(root.AssemblyCenterOfMass) * root.CFrame.Rotation
 	for _, part in ipairs(axisParts) do
 		part.CFrame = cf
@@ -169,27 +169,15 @@ end
 local function isMoonwalk(track)
 	if not track or not track.Animation then return false end
 	local name = string.lower(track.Animation.Name or "")
-	-- Проверяем наличие слова "moonwalk" в имени анимации
 	return string.find(name, "moonwalk", 1, true) ~= nil
 end
 
 local function isEmote(track)
 	if not track or not track.Animation then return false end
 	
-	-- 1. Проверка по именам из списка
-	if EMOTE_NAMES[track.Animation.Name] then 
-		return true 
-	end
-	
-	-- 2. Проверка на Moonwalk (отдельно, так как он особый)
-	if isMoonwalk(track) then 
-		return true 
-	end
-
-	-- 3. Проверка любого Action приоритета
-	if ANY_ACTION and track.Priority == Enum.AnimationPriority.Action then 
-		return true 
-	end
+	if EMOTE_NAMES[track.Animation.Name] then return true end
+	if isMoonwalk(track) then return true end
+	if ANY_ACTION and track.Priority == Enum.AnimationPriority.Action then return true end
 	
 	return false
 end
@@ -197,7 +185,12 @@ end
 --==================== ПРЕДМЕТ "gg" ====================
 local function hasGlitchTool()
 	if not character then return false end
-	local tool = character:FindFirstChildOfClass("Tool")
+	-- Ищем инструмент в персонаже ИЛИ в рюкзаке (на всякий случай)
+	local tool = character:FindFirstChildOfClass("Tool") 
+	if not tool then 
+		tool = LocalPlayer.Backpack:FindFirstChildOfClass("Tool")
+	end
+	
 	if not tool then return false end
 	local n = string.lower(tool.Name)
 	return string.find(n, string.lower(GLITCH_TOOL_NAME), 1, true) ~= nil
@@ -217,13 +210,13 @@ local function startEmote(track, wantGlitch)
 	-- Проверка наличия инструмента
 	if glitch and REQUIRE_TOOL then
 		if not hasGlitchTool() then
-			print("[ComAxis] Glitch blocked: Tool '" .. GLITCH_TOOL_NAME .. "' not found in hand.")
+			print("[ComAxis] Glitch blocked: Tool '" .. GLITCH_TOOL_NAME .. "' not found.")
 			glitch = false
 		else
 			print("[ComAxis] Glitch activated with tool!")
 		end
 	else
-		if glitch then print("[ComAxis] Glitch activated (no tool required).") end
+		if glitch then print("[ComAxis] Glitch activated.") end
 	end
 	
 	glitchActive = glitch
@@ -232,13 +225,11 @@ local function startEmote(track, wantGlitch)
 	local v = root.AssemblyLinearVelocity
 	local dir = Vector3.new(v.X, 0, v.Z)
 	
-	-- Если персонаж стоит, используем направление взгляда
 	if dir.Magnitude < 1 then
 		local look = root.CFrame.LookVector
 		dir = Vector3.new(look.X, 0, look.Z)
 	end
 	
-	-- Защита от нулевого вектора
 	if dir.Magnitude < 0.001 then 
 		dir = Vector3.new(0, 0, -1) 
 	end
@@ -251,9 +242,16 @@ local function startEmote(track, wantGlitch)
 	end
 	
 	humanoid.PlatformStand = true
+	
+	-- Создаем BodyVelocity для плавного скольжения (как на видео)
+	bodyVelocity = Instance.new("BodyVelocity")
+	bodyVelocity.MaxForce = Vector3.new(math.huge, 0, math.huge)
+	bodyVelocity.Velocity = emoteDir * (glitchActive and GLITCH_SPEED or DESYNC_SPEED)
+	bodyVelocity.P = 10000
+	bodyVelocity.Parent = root
+	
 	refreshStatus()
 	
-	-- Подписка на остановку анимации
 	track.Stopped:Connect(function()
 		if emoteTrack == track then 
 			stopEmote() 
@@ -267,6 +265,11 @@ stopEmote = function()
 	emoteActive = false
 	glitchActive = false
 	emoteTrack = nil
+	
+	if bodyVelocity then
+		bodyVelocity:Destroy()
+		bodyVelocity = nil
+	end
 	
 	if humanoid and humanoid.Parent then
 		humanoid.PlatformStand = false
@@ -301,14 +304,14 @@ local function bindCharacter(char)
 	end)
 	
 	animConn = animator.AnimationPlayed:Connect(function(track)
-		if emoteActive then return end -- Игнорируем новые анимации, если уже идет эмоция
+		if emoteActive then return end 
 		
 		if not DESYNC_ENABLED and not GLITCH_ENABLED then return end
 		
 		if isMoonwalk(track) then
-			startEmote(track, true)          -- moonwalk -> глитч (если разрешено)
+			startEmote(track, true)          
 		elseif isEmote(track) then
-			startEmote(track, false)         -- обычная эмоция -> только десинк
+			startEmote(track, false)         
 		end
 	end)
 end
@@ -324,8 +327,8 @@ RunService.RenderStepped:Connect(function(dt)
 		updateAxis()
 	end
 	
-	if emoteActive and root and root.Parent then
-		-- Обновляем направление движения, если игрок пытается двигаться во время эмоции
+	if emoteActive and root and root.Parent and bodyVelocity then
+		-- Обновляем направление и скорость во время скольжения
 		if humanoid then
 			local md = humanoid.MoveDirection
 			if md.Magnitude > 0.05 then
@@ -333,10 +336,10 @@ RunService.RenderStepped:Connect(function(dt)
 			end
 		end
 		
-		local speed = glitchActive and GLITCH_SPEED or DESYNC_SPEED
-		-- Применяем движение
-		root.CFrame = root.CFrame + emoteDir * speed * dt
-		-- Обнуляем физику, чтобы не было конфликтов
+		local currentSpeed = glitchActive and GLITCH_SPEED or DESYNC_SPEED
+		bodyVelocity.Velocity = emoteDir * currentSpeed
+		
+		-- Обнуляем обычную физику, чтобы не мешала BodyVelocity
 		root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
 	end
 end)
