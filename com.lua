@@ -1,76 +1,255 @@
-local player = game:GetService("Players").LocalPlayer
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local character
-local root
-local enabled = false
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local character, root, humanoid
+
+-- Состояния функций
+local comEnabled = false
+local glitchEnabled = false
+local macroEnabled = false
+
 local axisModel
--- GUI
+local comConnection
+local physicsConnection
+
+-- ==========================================
+-- НАСТРОЙКИ СКОРОСТИ И ОГРАНИЧЕНИЙ
+-- ==========================================
+local MAX_SPEED = 45      -- Жесткий лимит максимальной скорости (стандартная ходьба = 16)
+local ACCELERATION = 80   -- Насколько быстро персонаж набирает скорость (единиц в секунду)
+
+-- ==========================================
+-- 1. СОЗДАНИЕ ПЕРЕТАСКИВАЕМОГО ИНТЕРФЕЙСА (GUI)
+-- ==========================================
 local gui = Instance.new("ScreenGui")
+gui.Name = "PhysicsAndMacroGui"
 gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
-local button = Instance.new("TextButton")
-button.Size = UDim2.new(0,120,0,40)
-button.Position = UDim2.new(0,10,0,10)
-button.Text = "COM OFF"
-button.BackgroundColor3 = Color3.fromRGB(40,40,40)
-button.TextColor3 = Color3.new(1,1,1)
-button.Parent = gui
-local function updateCharacter(char)
-character = char
-root = char:WaitForChild("HumanoidRootPart")
-local humanoid = char:WaitForChild("Humanoid")
-humanoid.Died:Connect(function()
-enabled = false
-button.Text = "COM OFF"
-if axisModel then
-axisModel:Destroy()
-axisModel = nil
-end
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 150, 0, 145)
+mainFrame.Position = UDim2.new(0, 20, 0, 20)
+mainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+mainFrame.BorderSizePixel = 0
+mainFrame.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = mainFrame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 25)
+title.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+title.Text = "≡ PANEL (Drag)"
+title.TextColor3 = Color3.fromRGB(200, 200, 200)
+title.TextSize = 12
+title.Font = Enum.Font.GothamBold
+title.Parent = mainFrame
+
+local titleCorner = Instance.new("UICorner")
+titleCorner.CornerRadius = UDim.new(0, 8)
+titleCorner.Parent = title
+
+-- Логика перетаскивания окна
+local dragging, dragInput, dragStart, startPos
+title.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		startPos = mainFrame.Position
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+			end
+		end)
+	end
 end)
+
+title.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput = input
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if input == dragInput and dragging then
+		local delta = input.Position - dragStart
+		mainFrame.Position = UDim2.new(
+			startPos.X.Scale,
+			startPos.X.Offset + delta.X,
+			startPos.Y.Scale,
+			startPos.Y.Offset + delta.Y
+		)
+	end
+end)
+
+local function createButton(text, yPos)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(0.9, 0, 0, 32)
+	btn.Position = UDim2.new(0.05, 0, 0, yPos)
+	btn.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+	btn.Text = text
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.TextSize = 13
+	btn.Font = Enum.Font.GothamSemibold
+	btn.Parent = mainFrame
+	
+	local btnCorner = Instance.new("UICorner")
+	btnCorner.CornerRadius = UDim.new(0, 6)
+	btnCorner.Parent = btn
+	return btn
 end
+
+local comBtn = createButton("COM: OFF", 32)
+local glitchBtn = createButton("EMOTE GLITCH: OFF", 70)
+local macroBtn = createButton("MACRO BOOST: OFF", 108)
+
+-- ==========================================
+-- 2. ЛОГИКА ЦЕНТРА МАСС (COM)
+-- ==========================================
+local function clearAxis()
+	if comConnection then
+		comConnection:Disconnect()
+		comConnection = nil
+	end
+	if axisModel then
+		axisModel:Destroy()
+		axisModel = nil
+	end
+end
+
+local function createAxis()
+	clearAxis()
+	axisModel = Instance.new("Model")
+	axisModel.Parent = workspace
+
+	local function makePart(size, color)
+		local p = Instance.new("Part")
+		p.Size = size
+		p.Color = color
+		p.Material = Enum.Material.Neon
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.Parent = axisModel
+		return p
+	end
+
+	local x = makePart(Vector3.new(3, 0.2, 0.2), Color3.fromRGB(255, 0, 0))
+	local y = makePart(Vector3.new(0.2, 3, 0.2), Color3.fromRGB(0, 255, 0))
+	local z = makePart(Vector3.new(0.2, 0.2, 3), Color3.fromRGB(0, 0, 255))
+
+	comConnection = RunService.RenderStepped:Connect(function()
+		if comEnabled and root and root.Parent then
+			local cf = CFrame.new(root.AssemblyCenterOfMass) * root.CFrame.Rotation
+			x.CFrame = cf
+			y.CFrame = cf
+			z.CFrame = cf
+		end
+	end)
+end
+
+-- ==========================================
+-- 3. ЛОГИКА ФИЗИКИ, РАЗГОНА И ЛИМИТА СКОРОСТИ
+-- ==========================================
+local function setupPhysicsLoop()
+	if physicsConnection then
+		physicsConnection:Disconnect()
+	end
+
+	physicsConnection = RunService.Heartbeat:Connect(function(dt)
+		if not character or not root or not humanoid or humanoid.Health <= 0 then return end
+
+		-- Поломка физики при эмоциях / мунволке
+		if glitchEnabled then
+			humanoid.AutoRotate = false
+			humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+		else
+			humanoid.AutoRotate = true
+		end
+
+		-- Плавный разгон при макросе
+		if macroEnabled then
+			local moveDir = humanoid.MoveDirection
+			local currentVel = root.AssemblyLinearVelocity
+			local flatVel = Vector3.new(currentVel.X, 0, currentVel.Z)
+
+			if moveDir.Magnitude > 0 then
+				-- Добавляем скорость плавно в каждом кадре
+				local newFlatVel = flatVel + (moveDir * ACCELERATION * dt)
+				
+				-- Жесткое ограничение максимальной скорости (лимит)
+				if newFlatVel.Magnitude > MAX_SPEED then
+					newFlatVel = newFlatVel.Unit * MAX_SPEED
+				end
+				
+				root.AssemblyLinearVelocity = Vector3.new(newFlatVel.X, currentVel.Y, newFlatVel.Z)
+			end
+		end
+
+		-- Дополнительный глобальный ограничитель скорости (защита от вылета за пределы MAX_SPEED от внешних толчков)
+		if macroEnabled or glitchEnabled then
+			local vel = root.AssemblyLinearVelocity
+			local horizontalVel = Vector3.new(vel.X, 0, vel.Z)
+			if horizontalVel.Magnitude > MAX_SPEED then
+				local clamped = horizontalVel.Unit * MAX_SPEED
+				root.AssemblyLinearVelocity = Vector3.new(clamped.X, vel.Y, clamped.Z)
+			end
+		end
+	end)
+end
+
+-- ==========================================
+-- 4. ОТСЛЕЖИВАНИЕ ПЕРСОНАЖА И КНОПОК
+-- ==========================================
+local function updateCharacter(char)
+	character = char
+	root = char:WaitForChild("HumanoidRootPart")
+	humanoid = char:WaitForChild("Humanoid")
+	
+	setupPhysicsLoop()
+
+	humanoid.Died:Connect(function()
+		comEnabled = false
+		glitchEnabled = false
+		macroEnabled = false
+		
+		comBtn.Text = "COM: OFF"
+		comBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+		glitchBtn.Text = "EMOTE GLITCH: OFF"
+		glitchBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+		macroBtn.Text = "MACRO BOOST: OFF"
+		macroBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+		
+		clearAxis()
+	end)
+end
+
 player.CharacterAdded:Connect(updateCharacter)
 if player.Character then
-updateCharacter(player.Character)
+	updateCharacter(player.Character)
 end
-local function createAxis()
-axisModel = Instance.new("Model")
-axisModel.Parent = workspace
-local function makePart(size, color)
-local p = Instance.new("Part")
-p.Size = size
-p.Color = color
-p.Material = Enum.Material.Neon
-p.Anchored = true
-p.CanCollide = false
-p.Parent = axisModel
-return p
-end
-local x = makePart(Vector3.new(3,0.3,0.3),Color3.fromRGB(255,0,0))
-local y = makePart(Vector3.new(0.3,3,0.3),Color3.fromRGB(0,255,0))
-local z = makePart(Vector3.new(0.3,0.3,3),Color3.fromRGB(0,0,255))
-RunService.RenderStepped:Connect(function()
-if enabled and root then
-local pos = root.AssemblyCenterOfMass
-local rot = root.CFrame - root.Position
-local cf = CFrame.new(pos) * rot
-x.CFrame = cf
-y.CFrame = cf
-z.CFrame = cf
-end
+
+comBtn.MouseButton1Click:Connect(function()
+	comEnabled = not comEnabled
+	comBtn.Text = comEnabled and "COM: ON" or "COM: OFF"
+	comBtn.BackgroundColor3 = comEnabled and Color3.fromRGB(40, 140, 60) or Color3.fromRGB(45, 45, 45)
+	if comEnabled then createAxis() else clearAxis() end
 end)
-end
-button.MouseButton1Click:Connect(function()
-enabled = not enabled
-if enabled then
-button.Text = "ON"
-if not axisModel then
-createAxis()
-end
-else
-button.Text = "COM OFF"
-if axisModel then
-axisModel:Destroy()
-axisModel = nil
-end
-end
+
+glitchBtn.MouseButton1Click:Connect(function()
+	glitchEnabled = not glitchEnabled
+	glitchBtn.Text = glitchEnabled and "EMOTE GLITCH: ON" or "EMOTE GLITCH: OFF"
+	glitchBtn.BackgroundColor3 = glitchEnabled and Color3.fromRGB(40, 140, 60) or Color3.fromRGB(45, 45, 45)
+	if not glitchEnabled and humanoid then
+		humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+	end
+end)
+
+macroBtn.MouseButton1Click:Connect(function()
+	macroEnabled = not macroEnabled
+	macroBtn.Text = macroEnabled and "MACRO BOOST: ON" or "MACRO BOOST: OFF"
+	macroBtn.BackgroundColor3 = macroEnabled and Color3.fromRGB(40, 140, 60) or Color3.fromRGB(45, 45, 45)
 end)
