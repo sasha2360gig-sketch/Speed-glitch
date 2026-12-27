@@ -1,96 +1,44 @@
-local player = game:GetService("Players").LocalPlayer
-local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Players = game:GetService("Players")
 
-local character
-local root
-local enabled = false
-local axisModel
-local axisConn
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoid = character:WaitForChild("Humanoid")
+local root = character:WaitForChild("HumanoidRootPart")
+local camera = workspace.CurrentCamera
 
--- GUI
-local gui = Instance.new("ScreenGui")
-gui.Name = "ComAxisGui"
-gui.ResetOnSpawn = false
-gui.Parent = player:WaitForChild("PlayerGui")
+local boost = 10
+local sensitivity = 0.05 -- чем меньше значение, тем плавнее ускорение
+local minSwipe = 0.5 -- минимальный сдвиг пальца для срабатывания
+local lastTouchPos = nil
 
-local button = Instance.new("TextButton")
-button.Size = UDim2.new(0, 120, 0, 40)
-button.Position = UDim2.new(0, 10, 0, 10)
-button.Text = "COM OFF"
-button.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-button.TextColor3 = Color3.new(1, 1, 1)
-button.Parent = gui
-
-local function destroyAxis()
-	if axisConn then
-		axisConn:Disconnect()
-		axisConn = nil
-	end
-	if axisModel then
-		axisModel:Destroy()
-		axisModel = nil
-	end
+local function addVelocity(dir)
+	dir = Vector3.new(dir.X, 0, dir.Z)
+	root.AssemblyLinearVelocity = root.AssemblyLinearVelocity + dir * boost
 end
 
-local function updateCharacter(char)
-	character = char
-	root = char:WaitForChild("HumanoidRootPart")
-	local humanoid = char:WaitForChild("Humanoid")
-
-	humanoid.Died:Connect(function()
-		enabled = false
-		button.Text = "COM OFF"
-		destroyAxis()
-	end)
-end
-
-player.CharacterAdded:Connect(updateCharacter)
-if player.Character then
-	updateCharacter(player.Character)
-end
-
-local function createAxis()
-	destroyAxis()
-
-	axisModel = Instance.new("Model")
-	axisModel.Name = "ComAxisModel"
-	axisModel.Parent = workspace
-
-	local function makePart(size, color)
-		local p = Instance.new("Part")
-		p.Size = size
-		p.Color = color
-		p.Material = Enum.Material.Neon
-		p.Anchored = true
-		p.CanCollide = false
-		p.Parent = axisModel
-		return p
+UserInputService.TouchMoved:Connect(function(input, gp)
+	if gp then return end
+	if not lastTouchPos then
+		lastTouchPos = input.Position
+		return
 	end
 
-	local x = makePart(Vector3.new(3, 0.3, 0.3), Color3.fromRGB(255, 0, 0))
-	local y = makePart(Vector3.new(0.3, 3, 0.3), Color3.fromRGB(0, 255, 0))
-	local z = makePart(Vector3.new(0.3, 0.3, 3), Color3.fromRGB(0, 0, 255))
+	local deltaX = input.Position.X - lastTouchPos.X
+	lastTouchPos = input.Position
 
-	axisConn = RunService.RenderStepped:Connect(function()
-		if not enabled or not root or not root.Parent then
-			return
-		end
-		local pos = root.AssemblyCenterOfMass
-		local rot = root.CFrame.Rotation
-		local cf = CFrame.new(pos) * rot
-		x.CFrame = cf
-		y.CFrame = cf
-		z.CFrame = cf
-	end)
-end
+	-- Игнорирование мелкого дрожания пальца
+	if math.abs(deltaX) < minSwipe then return end
 
-button.MouseButton1Click:Connect(function()
-	enabled = not enabled
-	if enabled then
-		button.Text = "ON"
-		createAxis()
-	else
-		button.Text = "COM OFF"
-		destroyAxis()
-	end
+	-- Проверка, что персонаж находится в движении
+	local moveDir = humanoid.MoveDirection
+	if moveDir.Magnitude < 0.1 then return end
+
+	-- Направление ускорения по горизонтали относительно камеры
+	local dir = -camera.CFrame.RightVector * deltaX * sensitivity
+	addVelocity(dir)
+end)
+
+UserInputService.TouchEnded:Connect(function()
+	lastTouchPos = nil
 end)
