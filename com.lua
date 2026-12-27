@@ -1,35 +1,33 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-
 local LocalPlayer = Players.LocalPlayer
 
 --==================== НАСТРОЙКИ ====================
 local AXIS_LEN   = 3
 local AXIS_THICK = 0.15
 
-local DESYNC_ENABLED = true   -- скольжение-десинк при эмоции
+-- Включить десинк (скольжение) для всех эмоций
+local DESYNC_ENABLED = true   
 local DESYNC_SPEED   = 55     -- скорость скольжения, studs/s
 
-local GLITCH_ENABLED   = true  -- спид-глитч из анимации Moonwalk
+-- Включить спид-глитч для Moonwalk
+local GLITCH_ENABLED   = true  
 local GLITCH_TOOL_NAME = "gg"  -- часть имени предмета-таблички
-local REQUIRE_TOOL     = true  -- true = глитч только если предмет в руке
+local REQUIRE_TOOL     = false -- ИЗМЕНЕНО: поставьте true, если хотите требовать предмет "gg"
 local GLITCH_SPEED     = 120   -- скорость глитча, studs/s
 local GLITCH_WALKSPEED = 60    -- WalkSpeed на время глитча
 
+-- Названия анимаций для точного определения
 local EMOTE_NAMES  = { Moonwalk = true, Shuffle = true, Floss = true }
-local EMOTE_IDS    = {}
-local MOONWALK_IDS = {}
-local ANY_ACTION   = true
+local ANY_ACTION   = true      -- Считать любые Action-анимации эмоциями
 
 --==================== СОСТОЯНИЕ ====================
 local character, root, humanoid, animator
 local diedConn, animConn
-
 local enabled = false
 local axisModel
 local axisParts = {}
-
 local emoteActive = false
 local glitchActive = false
 local emoteTrack
@@ -133,7 +131,6 @@ end
 
 local function createAxis()
 	destroyAxis()
-
 	local model = Instance.new("Model")
 	model.Name = "ComAxis"
 	axisModel = model
@@ -156,12 +153,12 @@ local function createAxis()
 	makePart(Vector3.new(AXIS_LEN, AXIS_THICK, AXIS_THICK), Color3.fromRGB(255, 0, 0))
 	makePart(Vector3.new(AXIS_THICK, AXIS_LEN, AXIS_THICK), Color3.fromRGB(0, 255, 0))
 	makePart(Vector3.new(AXIS_THICK, AXIS_THICK, AXIS_LEN), Color3.fromRGB(0, 0, 255))
-
 	model.Parent = workspace
 end
 
 local function updateAxis()
 	if not root or not root.Parent then return end
+	-- Используем AssemblyCenterOfMass для более точного позиционирования центра
 	local cf = CFrame.new(root.AssemblyCenterOfMass) * root.CFrame.Rotation
 	for _, part in ipairs(axisParts) do
 		part.CFrame = cf
@@ -169,30 +166,32 @@ local function updateAxis()
 end
 
 --==================== ОПРЕДЕЛЕНИЕ ЭМОЦИЙ ====================
-local function animMatches(track, names, ids, text)
-	local anim = track and track.Animation
-	if not anim then return false end
-
-	if text and string.find(string.lower(anim.Name or ""), text, 1, true) then
-		return true
-	end
-	if names and names[anim.Name] then return true end
-
-	local id = tostring(anim.AnimationId or "")
-	for _, v in ipairs(ids or {}) do
-		if string.find(id, tostring(v), 1, true) then return true end
-	end
-	return false
+local function isMoonwalk(track)
+	if not track or not track.Animation then return false end
+	local name = string.lower(track.Animation.Name or "")
+	-- Проверяем наличие слова "moonwalk" в имени анимации
+	return string.find(name, "moonwalk", 1, true) ~= nil
 end
 
 local function isEmote(track)
-	if animMatches(track, EMOTE_NAMES, EMOTE_IDS) then return true end
-	if ANY_ACTION and track.Priority == Enum.AnimationPriority.Action then return true end
-	return false
-end
+	if not track or not track.Animation then return false end
+	
+	-- 1. Проверка по именам из списка
+	if EMOTE_NAMES[track.Animation.Name] then 
+		return true 
+	end
+	
+	-- 2. Проверка на Moonwalk (отдельно, так как он особый)
+	if isMoonwalk(track) then 
+		return true 
+	end
 
-local function isMoonwalk(track)
-	return animMatches(track, EMOTE_NAMES, MOONWALK_IDS, "moonwalk")
+	-- 3. Проверка любого Action приоритета
+	if ANY_ACTION and track.Priority == Enum.AnimationPriority.Action then 
+		return true 
+	end
+	
+	return false
 end
 
 --==================== ПРЕДМЕТ "gg" ====================
@@ -209,53 +208,75 @@ local stopEmote
 
 local function startEmote(track, wantGlitch)
 	if emoteActive or not root or not humanoid then return end
-
+	
 	emoteActive = true
 	emoteTrack = track
-
+	
 	local glitch = wantGlitch and GLITCH_ENABLED
-	if glitch and REQUIRE_TOOL and not hasGlitchTool() then
-		glitch = false
+	
+	-- Проверка наличия инструмента
+	if glitch and REQUIRE_TOOL then
+		if not hasGlitchTool() then
+			print("[ComAxis] Glitch blocked: Tool '" .. GLITCH_TOOL_NAME .. "' not found in hand.")
+			glitch = false
+		else
+			print("[ComAxis] Glitch activated with tool!")
+		end
+	else
+		if glitch then print("[ComAxis] Glitch activated (no tool required).") end
 	end
+	
 	glitchActive = glitch
-
-	-- направление скольжения
+	
+	-- Определение начального направления
 	local v = root.AssemblyLinearVelocity
 	local dir = Vector3.new(v.X, 0, v.Z)
+	
+	-- Если персонаж стоит, используем направление взгляда
 	if dir.Magnitude < 1 then
 		local look = root.CFrame.LookVector
 		dir = Vector3.new(look.X, 0, look.Z)
 	end
-	if dir.Magnitude < 0.001 then dir = Vector3.new(0, 0, -1) end
+	
+	-- Защита от нулевого вектора
+	if dir.Magnitude < 0.001 then 
+		dir = Vector3.new(0, 0, -1) 
+	end
+	
 	emoteDir = dir.Unit
-
 	savedWalkSpeed = humanoid.WalkSpeed
+	
 	if glitchActive then
 		humanoid.WalkSpeed = GLITCH_WALKSPEED
 	end
-
+	
 	humanoid.PlatformStand = true
 	refreshStatus()
-
+	
+	-- Подписка на остановку анимации
 	track.Stopped:Connect(function()
-		if emoteTrack == track then stopEmote() end
+		if emoteTrack == track then 
+			stopEmote() 
+		end
 	end)
 end
 
 stopEmote = function()
 	if not emoteActive then return end
-
+	
 	emoteActive = false
 	glitchActive = false
 	emoteTrack = nil
-
+	
 	if humanoid and humanoid.Parent then
 		humanoid.PlatformStand = false
 		humanoid.WalkSpeed = savedWalkSpeed or 16
 	end
+	
 	if root and root.Parent then
 		root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
 	end
+	
 	refreshStatus()
 end
 
@@ -263,15 +284,14 @@ end
 local function bindCharacter(char)
 	if diedConn then diedConn:Disconnect() diedConn = nil end
 	if animConn then animConn:Disconnect() animConn = nil end
-
+	
 	stopEmote()
-
 	character = char
 	root = char:WaitForChild("HumanoidRootPart")
 	humanoid = char:WaitForChild("Humanoid")
 	animator = humanoid:FindFirstChildOfClass("Animator")
 	if not animator then animator = humanoid:WaitForChild("Animator") end
-
+	
 	diedConn = humanoid.Died:Connect(function()
 		stopEmote()
 		enabled = false
@@ -279,13 +299,14 @@ local function bindCharacter(char)
 		destroyAxis()
 		refreshStatus()
 	end)
-
+	
 	animConn = animator.AnimationPlayed:Connect(function(track)
-		if emoteActive then return end
+		if emoteActive then return end -- Игнорируем новые анимации, если уже идет эмоция
+		
 		if not DESYNC_ENABLED and not GLITCH_ENABLED then return end
-
+		
 		if isMoonwalk(track) then
-			startEmote(track, true)          -- moonwalk -> глитч (если предмет в руке)
+			startEmote(track, true)          -- moonwalk -> глитч (если разрешено)
 		elseif isEmote(track) then
 			startEmote(track, false)         -- обычная эмоция -> только десинк
 		end
@@ -302,16 +323,20 @@ RunService.RenderStepped:Connect(function(dt)
 	if enabled and root and root.Parent then
 		updateAxis()
 	end
-
+	
 	if emoteActive and root and root.Parent then
+		-- Обновляем направление движения, если игрок пытается двигаться во время эмоции
 		if humanoid then
 			local md = humanoid.MoveDirection
 			if md.Magnitude > 0.05 then
 				emoteDir = Vector3.new(md.X, 0, md.Z).Unit
 			end
 		end
+		
 		local speed = glitchActive and GLITCH_SPEED or DESYNC_SPEED
+		-- Применяем движение
 		root.CFrame = root.CFrame + emoteDir * speed * dt
+		-- Обнуляем физику, чтобы не было конфликтов
 		root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
 	end
 end)
@@ -322,9 +347,12 @@ button.MouseButton1Click:Connect(function()
 		moved = false
 		return
 	end
-
+	
 	if not enabled then
-		if not root or not root.Parent then return end
+		if not root or not root.Parent then 
+			warn("[ComAxis] Character not loaded yet.")
+			return 
+		end
 		enabled = true
 		button.Text = "ON"
 		if not axisModel then createAxis() end
