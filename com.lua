@@ -1,6 +1,6 @@
 --============================================================
--- ComAxis + Moonwalk Speed Glitch (FULL FIXED VERSION)
--- Всё в одном: оси + глитч + десинк + инерция + GUI
+-- ComAxis + Moonwalk Speed Glitch (FULL COMBINED)
+-- Оси + Глитч назад + Десинк + Инерция + Огонь + GUI
 --============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -15,9 +15,11 @@ local CONFIG = {
 
     -- Moonwalk глитч
     GLITCH_ENABLED     = true,
-    GLITCH_SPEED       = 120,
+    MOONWALK_SPEED     = 120,   -- Начальная скорость
+    MAX_SPEED          = 700,   -- Максимум (как в видео 500-600+)
+    ACCELERATION       = 150,   -- Скорость набора
     GLITCH_WALKSPEED   = 60,
-    REQUIRE_TOOL       = true,          -- Нужен ЛЮБОЙ предмет
+    REQUIRE_TOOL       = true,  -- Нужен ЛЮБОЙ предмет
     
     -- Тайминг десинка
     DESYNC_AT_PROGRESS = 0.5,
@@ -28,10 +30,16 @@ local CONFIG = {
     
     -- Инерция
     INERTIA_ENABLED     = true,
-    INERTIA_PER_BOOST   = 6,
-    INERTIA_MAX         = 250,
+    INERTIA_PER_BOOST   = 50,
+    INERTIA_MAX         = 700,
     INERTIA_DECAY_DELAY = 0.15,
     INERTIA_DECAY_RATE  = 140,
+
+    -- Огненный след
+    FIRE_TRAIL_ENABLED  = true,
+    FIRE_COLOR          = Color3.fromRGB(255, 120, 0),
+    FIRE_SIZE           = 1.8,
+    FIRE_RATE           = 80,
 
     -- Управление
     TOGGLE_KEY = Enum.KeyCode.F,
@@ -42,11 +50,9 @@ local char, root, humanoid, animator
 local enabled = false
 local axisModel
 local axisParts = {}
+local fireTrail = nil
 
--- Ссылки на подключения событий (для корректного Disconnect)
-local diedConn = nil
-local ancestryConn = nil
-local animPlayedConn = nil
+local diedConn, ancestryConn, animPlayedConn
 
 local Emote = {
     active = false,
@@ -59,7 +65,7 @@ local Emote = {
     desyncActive = false,
     desyncOffset = Vector3.new(0,0,0),
     desyncTarget = Vector3.new(0,0,0),
-    dir = Vector3.new(0,0,-1)
+    dir = Vector3.new(0,0,-1),
 }
 
 --==================== GUI ====================
@@ -72,7 +78,7 @@ gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
 local panel = Instance.new("Frame")
 panel.Name = "Panel"
-panel.Size = UDim2.fromOffset(150, 70)
+panel.Size = UDim2.fromOffset(180, 110)
 panel.Position = UDim2.fromOffset(10, 10)
 panel.BackgroundTransparency = 1
 panel.Parent = gui
@@ -103,10 +109,23 @@ status.Font = Enum.Font.SourceSans
 status.Text = "axis: OFF"
 status.Parent = panel
 
+-- Счетчик скорости как в видео
+local speedLabel = Instance.new("TextLabel")
+speedLabel.Name = "SpeedLabel"
+speedLabel.Size = UDim2.new(1, 0, 0, 24)
+speedLabel.Position = UDim2.fromOffset(0, 68)
+speedLabel.BackgroundTransparency = 1
+speedLabel.Text = "Velocidad: 0"
+speedLabel.TextSize = 20
+speedLabel.Font = Enum.Font.SourceSansBold
+speedLabel.TextColor3 = Color3.new(1, 1, 1)
+speedLabel.TextStrokeTransparency = 0.5
+speedLabel.Parent = panel
+
 local inertiaBar = Instance.new("Frame")
 inertiaBar.Name = "InertiaBar"
 inertiaBar.Size = UDim2.new(0, 0, 0, 4)
-inertiaBar.Position = UDim2.new(0.5, -75, 1, -8)
+inertiaBar.Position = UDim2.new(0.5, -90, 1, -8)
 inertiaBar.AnchorPoint = Vector2.new(0.5, 1)
 inertiaBar.BackgroundColor3 = Color3.fromRGB(0, 255, 100)
 inertiaBar.BackgroundTransparency = 0.5
@@ -117,9 +136,7 @@ local function refreshStatus()
     local parts = { enabled and "axis: ON" or "axis: OFF" }
     if Emote.glitch then
         table.insert(parts, "GLITCH")
-        if Emote.desyncActive then
-            table.insert(parts, "DESYNC")
-        end
+        if Emote.desyncActive then table.insert(parts, "DESYNC") end
     elseif Emote.active then
         table.insert(parts, "desync")
     end
@@ -132,6 +149,7 @@ end
 local function updateInertiaBar()
     if Emote.active and CONFIG.INERTIA_ENABLED and Emote.speed > Emote.baseSpeed then
         local progress = (Emote.speed - Emote.baseSpeed) / (CONFIG.INERTIA_MAX - Emote.baseSpeed)
+        progress = math.clamp(progress, 0, 1)
         inertiaBar.Size = UDim2.new(progress * 0.9, 0, 0, 4)
         inertiaBar.BackgroundColor3 = Color3.fromHSV(0.33 * (1 - progress), 1, 1)
     else
@@ -158,29 +176,24 @@ local function makeDraggable(obj)
             and input.UserInputType ~= Enum.UserInputType.Touch then
             return
         end
-
         dragging = true
         moved = false
         dragStart = input.Position
         panelStart = panel.Position
 
         local moveConn, endConn
-
         moveConn = UserInputService.InputChanged:Connect(function(m)
             if m.UserInputType ~= Enum.UserInputType.MouseMovement
                 and m.UserInputType ~= Enum.UserInputType.Touch then
                 return
             end
             local delta = m.Position - dragStart
-            if delta.Magnitude > 5 then
-                moved = true
-            end
+            if delta.Magnitude > 5 then moved = true end
             panel.Position = UDim2.new(
                 panelStart.X.Scale, panelStart.X.Offset + delta.X,
                 panelStart.Y.Scale, panelStart.Y.Offset + delta.Y
             )
         end)
-
         endConn = input.Changed:Connect(function()
             if input.UserInputState == Enum.UserInputState.End then
                 dragging = false
@@ -196,18 +209,37 @@ makeDraggable(button)
 makeDraggable(status)
 makeDraggable(panel)
 
+--==================== ОГНЕННЫЙ СЛЕД ====================
+local function createFireTrail()
+    if not root or fireTrail then return end
+    fireTrail = Instance.new("ParticleEmitter")
+    fireTrail.Color = ColorSequence.new(CONFIG.FIRE_COLOR)
+    fireTrail.Size = NumberSequence.new(CONFIG.FIRE_SIZE)
+    fireTrail.Lifetime = NumberRange.new(0.4, 0.9)
+    fireTrail.Rate = CONFIG.FIRE_RATE
+    fireTrail.Speed = NumberRange.new(8, 20)
+    fireTrail.SpreadAngle = Vector2.new(40, 40)
+    fireTrail.RotSpeed = NumberRange.new(-180, 180)
+    fireTrail.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+    fireTrail.Parent = root
+end
+
+local function destroyFireTrail()
+    if fireTrail then
+        fireTrail:Destroy()
+        fireTrail = nil
+    end
+end
+
 --==================== ОСИ ====================
 local function destroyAxis()
-    if axisModel then
-        axisModel:Destroy()
-    end
+    if axisModel then axisModel:Destroy() end
     axisModel = nil
     axisParts = {}
 end
 
 local function createAxis()
     destroyAxis()
-
     axisModel = Instance.new("Model")
     axisModel.Name = "ComAxis"
     axisModel.Parent = workspace
@@ -232,32 +264,27 @@ local function createAxis()
 end
 
 local function updateAxis()
-    if not root or not root.Parent then return end
-    if #axisParts == 0 then return end
-    
+    if not root or not root.Parent or #axisParts == 0 then return end
     local cf = CFrame.new(root.AssemblyCenterOfMass) * root.CFrame.Rotation
     for _, part in ipairs(axisParts) do
         part.CFrame = cf
     end
 end
 
---==================== ПРОВЕРКА ЛЮБОГО ПРЕДМЕТА ====================
+--==================== ПРЕДМЕТЫ ====================
 local function hasAnyTool()
     if not char then return false end
     local containers = { char, LocalPlayer:FindFirstChild("Backpack") }
     for _, container in ipairs(containers) do
         if container then
             for _, tool in ipairs(container:GetChildren()) do
-                if tool:IsA("Tool") then
-                    return true
-                end
+                if tool:IsA("Tool") then return true end
             end
         end
     end
     return false
 end
 
---==================== ДОСТАТЬ ЛЮБОЙ ПРЕДМЕТ ====================
 local function equipAnyTool()
     local backpack = LocalPlayer:FindFirstChild("Backpack")
     if backpack then
@@ -274,26 +301,16 @@ end
 --==================== ДЕСИНК ====================
 local function triggerDesync()
     if not root or not root.Parent then return end
-    
     equipAnyTool()
-    
     Emote.desyncActive = true
     Emote.desyncTarget = CONFIG.DESYNC_OFFSET
-    
-    if root then
-        local look = root.CFrame.LookVector
-        root.Velocity = Vector3.new(look.X * 50, root.Velocity.Y, look.Z * 50)
-    end
-    
     refreshStatus()
 end
 
---==================== ЭМОЦИИ / ГЛИТЧ ====================
-
--- Разрешаем глитч на ЛЮБОЙ анимации (для теста)
--- Если хочешь ТОЛЬКО moonwalk — раскомментируй строку ниже
+--==================== ГЛИТЧ ====================
 local function shouldGlitch(track)
     if not track then return false end
+    -- Работает на ЛЮБОЙ анимации. Для строгого moonwalk раскомментируй:
     -- return string.find(string.lower(track.Animation.Name or ""), "moonwalk", 1, true) ~= nil
     return true
 end
@@ -314,6 +331,8 @@ local function stopGlitch()
         Emote.velocity = nil
     end
 
+    destroyFireTrail()
+
     if humanoid and humanoid.Parent then
         humanoid.PlatformStand = false
         humanoid.WalkSpeed = 16
@@ -324,6 +343,7 @@ local function stopGlitch()
         root.Velocity = Vector3.new(0, root.Velocity.Y, 0)
     end
 
+    speedLabel.Text = "Velocidad: 0"
     refreshStatus()
     updateInertiaBar()
 end
@@ -333,7 +353,6 @@ local function startGlitch(track)
     if humanoid.Health <= 0 then return end
 
     local glitch = CONFIG.GLITCH_ENABLED
-
     if glitch and CONFIG.REQUIRE_TOOL and not hasAnyTool() then
         print("[ComAxis] глитч заблокирован: нет предмета")
         glitch = false
@@ -342,20 +361,13 @@ local function startGlitch(track)
     Emote.active = true
     Emote.glitch = glitch
     Emote.track = track
-    Emote.baseSpeed = glitch and CONFIG.GLITCH_SPEED or 55
+    Emote.baseSpeed = glitch and CONFIG.MOONWALK_SPEED or 55
     Emote.speed = Emote.baseSpeed
     Emote.lastBoost = os.clock()
 
-    local v = root.Velocity
-    local dir = Vector3.new(v.X, 0, v.Z)
-    if dir.Magnitude < 1 then
-        local look = root.CFrame.LookVector
-        dir = Vector3.new(look.X, 0, look.Z)
-    end
-    if dir.Magnitude < 0.001 then
-        dir = Vector3.new(0, 0, -1)
-    end
-    Emote.dir = dir.Unit
+    -- НАПРАВЛЕНИЕ: moonwalk = ДВИЖЕНИЕ НАЗАД (против направления ввода)
+    local look = root.CFrame.LookVector
+    Emote.dir = Vector3.new(-look.X, 0, -look.Z).Unit
 
     if glitch then
         humanoid.WalkSpeed = CONFIG.GLITCH_WALKSPEED
@@ -365,13 +377,18 @@ local function startGlitch(track)
     humanoid.PlatformStand = true
 
     if Emote.velocity then Emote.velocity:Destroy() end
-    
     Emote.velocity = Instance.new("BodyVelocity")
     Emote.velocity.MaxForce = Vector3.new(40000, 0, 40000)
     Emote.velocity.Velocity = Emote.dir * Emote.speed
     Emote.velocity.P = 10000
     Emote.velocity.Parent = root
 
+    -- Огненный след
+    if CONFIG.FIRE_TRAIL_ENABLED then
+        createFireTrail()
+    end
+
+    -- Десинк по таймеру
     if glitch and track then
         task.spawn(function()
             while Emote.active and Emote.track == track do
@@ -403,58 +420,45 @@ local function unbindCharacter()
     if diedConn then diedConn:Disconnect(); diedConn = nil end
     if ancestryConn then ancestryConn:Disconnect(); ancestryConn = nil end
     if animPlayedConn then animPlayedConn:Disconnect(); animPlayedConn = nil end
-    
-    char = nil
-    root = nil
-    humanoid = nil
-    animator = nil
+    char = nil; root = nil; humanoid = nil; animator = nil
 end
 
 local function bindCharacter(newChar)
     unbindCharacter()
     stopGlitch()
-
     char = newChar
-    
+
     root = newChar:WaitForChild("HumanoidRootPart", 5)
     humanoid = newChar:WaitForChild("Humanoid", 5)
-    
     if not root or not humanoid then
-        warn("[ComAxis] Не удалось найти HumanoidRootPart или Humanoid")
+        warn("[ComAxis] Не удалось найти HumanoidRootPart/Humanoid")
         return
     end
 
     animator = humanoid:FindFirstChildOfClass("Animator") or humanoid:WaitForChild("Animator", 5)
 
     diedConn = humanoid.Died:Connect(function()
-        stopGlitch()
-        enabled = false
-        button.Text = "COM OFF"
-        destroyAxis()
-        refreshStatus()
+        stopGlitch(); enabled = false
+        button.Text = "COM OFF"; destroyAxis(); refreshStatus()
     end)
 
     ancestryConn = newChar.AncestryChanged:Connect(function()
-        if not newChar:IsDescendantOf(workspace) then
-            stopGlitch()
-        end
+        if not newChar:IsDescendantOf(workspace) then stopGlitch() end
     end)
 
     if animator then
         animPlayedConn = animator.AnimationPlayed:Connect(function(track)
             if not CONFIG.GLITCH_ENABLED then return end
             if not enabled then return end
-
             if not shouldGlitch(track) then return end
 
             if Emote.active then
-                if Emote.glitch then
+                if Emote.glitch and CONFIG.INERTIA_ENABLED then
                     Emote.speed = math.min(Emote.speed + CONFIG.INERTIA_PER_BOOST, CONFIG.INERTIA_MAX)
                     Emote.lastBoost = os.clock()
                 end
                 return
             end
-
             startGlitch(track)
         end)
     end
@@ -467,35 +471,51 @@ end
 
 --==================== ЦИКЛ ====================
 RunService.RenderStepped:Connect(function(dt)
-    if enabled then
-        updateAxis()
-    end
+    if enabled then updateAxis() end
 
     if Emote.active and root and root.Parent and humanoid then
+        -- Направление от ввода игрока (инвертируем = moonwalk назад)
         local md = humanoid.MoveDirection
         if md and md.Magnitude > 0.05 then
-            Emote.dir = Vector3.new(md.X, 0, md.Z).Unit
+            Emote.dir = Vector3.new(-md.X, 0, -md.Z).Unit
         end
 
+        -- Плавный набор скорости до MAX_SPEED
+        if Emote.speed < CONFIG.MAX_SPEED then
+            Emote.speed = math.min(Emote.speed + CONFIG.ACCELERATION * dt, CONFIG.MAX_SPEED)
+        end
+
+        -- Инерция: затухание после последнего буста
         if Emote.speed > Emote.baseSpeed
             and os.clock() - Emote.lastBoost > CONFIG.INERTIA_DECAY_DELAY then
             Emote.speed = math.max(Emote.baseSpeed, Emote.speed - CONFIG.INERTIA_DECAY_RATE * dt)
         end
 
+        -- Применяем скорость
         if Emote.velocity and Emote.velocity.Parent then
             Emote.velocity.Velocity = Emote.dir * Emote.speed
         else
-            root.Velocity = Vector3.new(Emote.dir.X * Emote.speed, root.Velocity.Y, Emote.dir.Z * Emote.speed)
+            root.Velocity = Vector3.new(
+                Emote.dir.X * Emote.speed,
+                root.Velocity.Y,
+                Emote.dir.Z * Emote.speed
+            )
         end
-        
+
+        -- Поворот спиной вперёд (как в moonwalk)
+        local lookAt = root.Position - Emote.dir
+        root.CFrame = CFrame.lookAt(root.Position, lookAt) + Emote.desyncOffset
+
+        -- Десинк плавный
         if Emote.desyncActive then
             Emote.desyncOffset = Emote.desyncOffset:Lerp(Emote.desyncTarget, CONFIG.DESYNC_SMOOTH * dt)
-            root.CFrame = root.CFrame + Emote.desyncOffset
         elseif Emote.desyncOffset.Magnitude > 0.1 then
             Emote.desyncOffset = Emote.desyncOffset:Lerp(Vector3.new(0,0,0), CONFIG.DESYNC_SMOOTH * dt)
-            root.CFrame = root.CFrame + Emote.desyncOffset
         end
-        
+
+        -- Обновляем счетчик как в видео
+        speedLabel.Text = ("Velocidad: %d"):format(math.floor(Emote.speed))
+
         updateInertiaBar()
     end
 end)
@@ -520,30 +540,22 @@ local function toggle()
 end
 
 button.MouseButton1Click:Connect(function()
-    if moved then
-        moved = false
-        return
-    end
+    if moved then moved = false; return end
     toggle()
 end)
 
 if CONFIG.TOGGLE_KEY then
     UserInputService.InputBegan:Connect(function(input, processed)
         if processed then return end
-        if input.KeyCode == CONFIG.TOGGLE_KEY then
-            toggle()
-        end
+        if input.KeyCode == CONFIG.TOGGLE_KEY then toggle() end
     end)
 end
 
 --==================== ОЧИСТКА ====================
 local function cleanup()
-    stopGlitch()
-    destroyAxis()
-    unbindCharacter()
-    if gui then
-        gui:Destroy()
-    end
+    stopGlitch(); destroyAxis(); unbindCharacter()
+    if gui then gui:Destroy() end
 end
-
 game:BindToClose(cleanup)
+
+print("[ComAxis+Moonwalk] Нажми F для включения. Запусти любую анимацию — полетишь назад!")
