@@ -4,14 +4,9 @@ local RunSvc = game:GetService("RunService")
 local lp = Players.LocalPlayer
 local hrp, hum, animCtrl
 local showCross, glitchActive = false, false
+local lockedPos = nil
 local crossFolder, renderLoop, equipEvent, unequipEvent
-local anchorWeight, weldLink
-
-local skipAnims = {
-	animation = true, idle = true, walkanim = true, runanim = true,
-	jumpanim = true, fallanim = true, climbanim = true, swim = true,
-	swimidle = true, sit = true
-}
+local anchorPart, ropeLink
 
 local screen = Instance.new("ScreenGui")
 screen.Name = "SpencerComUi"
@@ -32,9 +27,10 @@ end
 local btnCom = createBtn("COM OFF", 10)
 local btnGlitch = createBtn("GLITCH: OFF", 54)
 
-local function clearWeight()
-	if weldLink then weldLink:Destroy() weldLink = nil end
-	if anchorWeight then anchorWeight:Destroy() anchorWeight = nil end
+local function clearAnchor()
+	lockedPos = nil
+	if ropeLink then ropeLink:Destroy() ropeLink = nil end
+	if anchorPart then anchorPart:Destroy() anchorPart = nil end
 end
 
 local function clearCross()
@@ -42,62 +38,47 @@ local function clearCross()
 	if crossFolder then crossFolder:Destroy() crossFolder = nil end
 end
 
-local function checkEmote()
-	if not animCtrl then return false end
-	for _, tr in ipairs(animCtrl:GetPlayingAnimationTracks()) do
-		if tr.IsPlaying then
-			local n = tr.Name:lower()
-			if not skipAnims[n] or tr.Priority.Value >= Enum.AnimationPriority.Action.Value then
-				return true
-			end
-		end
-	end
-	return false
-end
-
-local function shiftCenterOfMass(worldPos)
-	clearWeight()
+local function lockAtCurrentPoint()
+	clearAnchor()
 	if not hrp or not hrp.Parent then return end
 
-	local w = Instance.new("Part")
-	w.Name = "ComAnchorPart"
-	w.Size = Vector3.new(1, 1, 1)
-	w.CFrame = CFrame.new(worldPos)
-	w.Transparency = 1
-	w.CanCollide = false
-	w.CanTouch = false
-	w.CanQuery = false
-	w.Massless = false
-	w.CustomPhysicalProperties = PhysicalProperties.new(100, 0, 0, 0, 0)
-	w.Parent = hrp.Parent
+	lockedPos = hrp.AssemblyCenterOfMass
 
-	local link = Instance.new("WeldConstraint")
-	link.Part0 = hrp
-	link.Part1 = w
-	link.Parent = w
+	-- Фиксированная точка в мире (остаётся стоять на месте, пока ты отходишь)
+	local p = Instance.new("Part")
+	p.Name = "ComWorldAnchor"
+	p.Size = Vector3.new(0.5, 0.5, 0.5)
+	p.Position = lockedPos
+	p.Anchored = true
+	p.Transparency = 1
+	p.CanCollide = false
+	p.CanTouch = false
+	p.CanQuery = false
+	p.Parent = workspace
 
-	anchorWeight = w
-	weldLink = link
+	anchorPart = p
 end
 
 local function onSpawn(char)
 	hrp = char:WaitForChild("HumanoidRootPart")
 	hum = char:WaitForChild("Humanoid")
 	animCtrl = hum:WaitForChild("Animator")
-	clearWeight()
+	clearAnchor()
 
 	if equipEvent then equipEvent:Disconnect() end
 	if unequipEvent then unequipEvent:Disconnect() end
 
+	-- Срабатывает сразу, когда достаёшь любой предмет при включённом GLITCH: ON
 	equipEvent = char.ChildAdded:Connect(function(obj)
-		if glitchActive and obj:IsA("Tool") and checkEmote() and hrp then
-			shiftCenterOfMass(hrp.Position)
+		if glitchActive and obj:IsA("Tool") and hrp then
+			lockAtCurrentPoint()
 		end
 	end)
 
+	-- Сбрасывает фиксацию, когда убираешь предмет
 	unequipEvent = char.ChildRemoved:Connect(function(obj)
 		if obj:IsA("Tool") then
-			clearWeight()
+			clearAnchor()
 		end
 	end)
 
@@ -105,7 +86,7 @@ local function onSpawn(char)
 		showCross = false
 		btnCom.Text = "COM OFF"
 		clearCross()
-		clearWeight()
+		clearAnchor()
 	end)
 end
 
@@ -134,10 +115,9 @@ local function buildCross()
 
 	renderLoop = RunSvc.RenderStepped:Connect(function()
 		if not showCross or not hrp or not hrp.Parent then return end
-		if anchorWeight and not checkEmote() then
-			clearWeight()
-		end
-		local cf = CFrame.new(hrp.AssemblyCenterOfMass) * hrp.CFrame.Rotation
+
+		local targetPos = lockedPos or hrp.AssemblyCenterOfMass
+		local cf = CFrame.new(targetPos) * hrp.CFrame.Rotation
 		bx.CFrame = cf
 		by.CFrame = cf
 		bz.CFrame = cf
@@ -153,5 +133,12 @@ end)
 btnGlitch.MouseButton1Click:Connect(function()
 	glitchActive = not glitchActive
 	btnGlitch.Text = glitchActive and "GLITCH: ON" or "GLITCH: OFF"
-	if not glitchActive then clearWeight() end
+	if glitchActive then
+		-- Если предмет уже в руках при нажатии кнопки — сразу фиксируем точку
+		if hrp and hrp.Parent and hrp.Parent:FindFirstChildOfClass("Tool") then
+			lockAtCurrentPoint()
+		end
+	else
+		clearAnchor()
+	end
 end)
