@@ -1,29 +1,26 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 
 local LocalPlayer = Players.LocalPlayer
 
 --==================== НАСТРОЙКИ ====================
-local AXIS_LEN     = 3      -- длина оси
-local AXIS_THICK   = 0.15   -- толщина оси
+local AXIS_LEN   = 3
+local AXIS_THICK = 0.15
 
-local DESYNC_ENABLED = true
-local DESYNC_SPEED   = 55   -- скорость скольжения (studs/s)
+local DESYNC_ENABLED = true   -- скольжение-десинк при эмоции
+local DESYNC_SPEED   = 55     -- скорость скольжения, studs/s
 
--- имена анимаций-эмоций
-local EMOTE_NAMES = {
-	Moonwalk = true,
-	Shuffle  = true,
-	Floss    = true,
-}
+local GLITCH_ENABLED   = true  -- спид-глитч из анимации Moonwalk
+local GLITCH_TOOL_NAME = "gg"  -- часть имени предмета-таблички
+local REQUIRE_TOOL     = true  -- true = глитч только если предмет в руке
+local GLITCH_SPEED     = 120   -- скорость глитча, studs/s
+local GLITCH_WALKSPEED = 60    -- WalkSpeed на время глитча
 
--- ID эмоций (частичное совпадение с AnimationId)
-local EMOTE_IDS = {
-	-- "13680125813",
-}
-
--- true = любая анимация приоритета Action тоже считается эмоцией
-local ANY_ACTION = true
+local EMOTE_NAMES  = { Moonwalk = true, Shuffle = true, Floss = true }
+local EMOTE_IDS    = {}
+local MOONWALK_IDS = {}
+local ANY_ACTION   = true
 
 --==================== СОСТОЯНИЕ ====================
 local character, root, humanoid, animator
@@ -33,9 +30,11 @@ local enabled = false
 local axisModel
 local axisParts = {}
 
-local desyncing = false
+local emoteActive = false
+local glitchActive = false
 local emoteTrack
-local desyncDir = Vector3.new(0, 0, -1)
+local emoteDir = Vector3.new(0, 0, -1)
+local savedWalkSpeed
 
 --==================== GUI ====================
 local gui = Instance.new("ScreenGui")
@@ -44,14 +43,84 @@ gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
+local panel = Instance.new("Frame")
+panel.Name = "Panel"
+panel.Size = UDim2.fromOffset(140, 62)
+panel.Position = UDim2.fromOffset(10, 10)
+panel.BackgroundTransparency = 1
+panel.Parent = gui
+
 local button = Instance.new("TextButton")
 button.Name = "Toggle"
-button.Size = UDim2.fromOffset(120, 40)
-button.Position = UDim2.fromOffset(10, 10)
+button.Size = UDim2.new(1, 0, 0, 40)
 button.Text = "COM OFF"
 button.TextColor3 = Color3.new(1, 1, 1)
 button.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-button.Parent = gui
+button.AutoButtonColor = false
+button.Parent = panel
+
+local status = Instance.new("TextLabel")
+status.Name = "Status"
+status.Size = UDim2.new(1, 0, 0, 20)
+status.Position = UDim2.fromOffset(0, 42)
+status.BackgroundTransparency = 1
+status.TextColor3 = Color3.fromRGB(200, 200, 200)
+status.TextScaled = true
+status.Font = Enum.Font.Code
+status.Text = "axis: OFF"
+status.Parent = panel
+
+local function refreshStatus()
+	local parts = { enabled and "axis: ON" or "axis: OFF" }
+	if glitchActive then
+		table.insert(parts, "GLITCH")
+	elseif emoteActive then
+		table.insert(parts, "desync")
+	end
+	status.Text = table.concat(parts, " | ")
+end
+
+--==================== ПЕРЕТАСКИВАНИЕ GUI ====================
+local dragging = false
+local moved = false
+local dragStart, panelStart
+
+local function makeDraggable(obj)
+	obj.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			moved = false
+			dragStart = input.Position
+			panelStart = panel.Position
+			local conn
+			conn = input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+					conn:Disconnect()
+				end
+			end)
+		end
+	end)
+end
+
+makeDraggable(button)
+makeDraggable(status)
+makeDraggable(panel)
+
+UserInputService.InputChanged:Connect(function(input)
+	if not dragging then return end
+	if input.UserInputType ~= Enum.UserInputType.MouseMovement
+		and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
+	end
+	local delta = input.Position - dragStart
+	if delta.Magnitude > 5 then moved = true end
+	panel.Position = UDim2.new(
+		panelStart.X.Scale, panelStart.X.Offset + delta.X,
+		panelStart.Y.Scale, panelStart.Y.Offset + delta.Y
+	)
+end)
 
 --==================== ОСИ ====================
 local function destroyAxis()
@@ -93,71 +162,101 @@ end
 
 local function updateAxis()
 	if not root or not root.Parent then return end
-
 	local cf = CFrame.new(root.AssemblyCenterOfMass) * root.CFrame.Rotation
 	for _, part in ipairs(axisParts) do
 		part.CFrame = cf
 	end
 end
 
---==================== ДЕСИНК ====================
-local stopDesync
-
-local function isEmote(track)
+--==================== ОПРЕДЕЛЕНИЕ ЭМОЦИЙ ====================
+local function animMatches(track, names, ids, text)
 	local anim = track and track.Animation
 	if not anim then return false end
 
-	if EMOTE_NAMES[anim.Name] then return true end
-
-	local id = anim.AnimationId or ""
-	for _, v in ipairs(EMOTE_IDS) do
-		if string.find(id, tostring(v), 1, true) then return true end
-	end
-
-	if ANY_ACTION and track.Priority == Enum.AnimationPriority.Action then
+	if text and string.find(string.lower(anim.Name or ""), text, 1, true) then
 		return true
 	end
+	if names and names[anim.Name] then return true end
 
+	local id = tostring(anim.AnimationId or "")
+	for _, v in ipairs(ids or {}) do
+		if string.find(id, tostring(v), 1, true) then return true end
+	end
 	return false
 end
 
-local function startDesync(track)
-	if desyncing or not root or not humanoid then return end
+local function isEmote(track)
+	if animMatches(track, EMOTE_NAMES, EMOTE_IDS) then return true end
+	if ANY_ACTION and track.Priority == Enum.AnimationPriority.Action then return true end
+	return false
+end
 
-	desyncing = true
+local function isMoonwalk(track)
+	return animMatches(track, EMOTE_NAMES, MOONWALK_IDS, "moonwalk")
+end
+
+--==================== ПРЕДМЕТ "gg" ====================
+local function hasGlitchTool()
+	if not character then return false end
+	local tool = character:FindFirstChildOfClass("Tool")
+	if not tool then return false end
+	local n = string.lower(tool.Name)
+	return string.find(n, string.lower(GLITCH_TOOL_NAME), 1, true) ~= nil
+end
+
+--==================== ЭМОЦИЯ / ДЕСИНК / ГЛИТЧ ====================
+local stopEmote
+
+local function startEmote(track, wantGlitch)
+	if emoteActive or not root or not humanoid then return end
+
+	emoteActive = true
 	emoteTrack = track
 
+	local glitch = wantGlitch and GLITCH_ENABLED
+	if glitch and REQUIRE_TOOL and not hasGlitchTool() then
+		glitch = false
+	end
+	glitchActive = glitch
+
+	-- направление скольжения
 	local v = root.AssemblyLinearVelocity
 	local dir = Vector3.new(v.X, 0, v.Z)
-
 	if dir.Magnitude < 1 then
 		local look = root.CFrame.LookVector
 		dir = Vector3.new(look.X, 0, look.Z)
 	end
-	if dir.Magnitude < 0.001 then
-		dir = Vector3.new(0, 0, -1)
+	if dir.Magnitude < 0.001 then dir = Vector3.new(0, 0, -1) end
+	emoteDir = dir.Unit
+
+	savedWalkSpeed = humanoid.WalkSpeed
+	if glitchActive then
+		humanoid.WalkSpeed = GLITCH_WALKSPEED
 	end
 
-	desyncDir = dir.Unit
 	humanoid.PlatformStand = true
+	refreshStatus()
 
 	track.Stopped:Connect(function()
-		if emoteTrack == track then stopDesync() end
+		if emoteTrack == track then stopEmote() end
 	end)
 end
 
-stopDesync = function()
-	if not desyncing then return end
+stopEmote = function()
+	if not emoteActive then return end
 
-	desyncing = false
+	emoteActive = false
+	glitchActive = false
 	emoteTrack = nil
 
 	if humanoid and humanoid.Parent then
 		humanoid.PlatformStand = false
+		humanoid.WalkSpeed = savedWalkSpeed or 16
 	end
 	if root and root.Parent then
 		root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
 	end
+	refreshStatus()
 end
 
 --==================== ПРИВЯЗКА К ПЕРСОНАЖУ ====================
@@ -165,7 +264,7 @@ local function bindCharacter(char)
 	if diedConn then diedConn:Disconnect() diedConn = nil end
 	if animConn then animConn:Disconnect() animConn = nil end
 
-	stopDesync()
+	stopEmote()
 
 	character = char
 	root = char:WaitForChild("HumanoidRootPart")
@@ -174,16 +273,21 @@ local function bindCharacter(char)
 	if not animator then animator = humanoid:WaitForChild("Animator") end
 
 	diedConn = humanoid.Died:Connect(function()
-		stopDesync()
+		stopEmote()
 		enabled = false
 		button.Text = "COM OFF"
 		destroyAxis()
+		refreshStatus()
 	end)
 
 	animConn = animator.AnimationPlayed:Connect(function(track)
-		if not DESYNC_ENABLED or desyncing then return end
-		if isEmote(track) then
-			startDesync(track)
+		if emoteActive then return end
+		if not DESYNC_ENABLED and not GLITCH_ENABLED then return end
+
+		if isMoonwalk(track) then
+			startEmote(track, true)          -- moonwalk -> глитч (если предмет в руке)
+		elseif isEmote(track) then
+			startEmote(track, false)         -- обычная эмоция -> только десинк
 		end
 	end)
 end
@@ -199,18 +303,28 @@ RunService.RenderStepped:Connect(function(dt)
 		updateAxis()
 	end
 
-	if desyncing and root and root.Parent then
-		root.CFrame = root.CFrame + desyncDir * DESYNC_SPEED * dt
+	if emoteActive and root and root.Parent then
+		if humanoid then
+			local md = humanoid.MoveDirection
+			if md.Magnitude > 0.05 then
+				emoteDir = Vector3.new(md.X, 0, md.Z).Unit
+			end
+		end
+		local speed = glitchActive and GLITCH_SPEED or DESYNC_SPEED
+		root.CFrame = root.CFrame + emoteDir * speed * dt
 		root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
 	end
 end)
 
 --==================== КНОПКА ====================
 button.MouseButton1Click:Connect(function()
+	if moved then
+		moved = false
+		return
+	end
+
 	if not enabled then
-		if not root or not root.Parent then
-			return -- персонажа ещё нет
-		end
+		if not root or not root.Parent then return end
 		enabled = true
 		button.Text = "ON"
 		if not axisModel then createAxis() end
@@ -219,4 +333,5 @@ button.MouseButton1Click:Connect(function()
 		button.Text = "COM OFF"
 		destroyAxis()
 	end
+	refreshStatus()
 end)
