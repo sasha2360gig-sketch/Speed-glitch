@@ -1,5 +1,5 @@
 --============================================================
--- ComAxis — v2: инерция + форс-состояние (без кнопки SG)
+-- ComAxis — refactor + инерция от макроса
 --============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -8,19 +8,22 @@ local LocalPlayer = Players.LocalPlayer
 
 --==================== НАСТРОЙКИ ====================
 local CONFIG = {
+	-- Оси
 	AXIS_LEN   = 3,
 	AXIS_THICK = 0.15,
 
+	-- Десинк (скольжение на эмоциях)
 	DESYNC_ENABLED = true,
 	DESYNC_SPEED   = 55,
 
+	-- Спид-глитч (Moonwalk)
 	GLITCH_ENABLED   = true,
 	GLITCH_SPEED     = 120,
 	GLITCH_WALKSPEED = 60,
 	GLITCH_TOOL_NAME = "gg",
 	REQUIRE_TOOL     = false,
 
-	-- Инерция от макроса
+	-- Инерция (набор от макроса)
 	INERTIA_ENABLED     = true,
 	INERTIA_PER_BOOST   = 6,
 	INERTIA_MAX         = 250,
@@ -28,15 +31,14 @@ local CONFIG = {
 	INERTIA_DECAY_RATE  = 140,
 	BOOST_KEYS          = {},
 
-	-- Принудительное состояние (замена кнопке SG)
-	FORCE_STATE   = true,
-	HARD_VELOCITY = true,
-
+	-- Распознавание эмоций
 	EMOTE_NAMES = { Moonwalk = true, Shuffle = true, Floss = true },
 	ANY_ACTION  = true,
 
+	-- Поведение
 	PASSIVE_EMOTES = true,
 
+	-- GUI
 	GUI_POSITION   = UDim2.fromOffset(10, 10),
 	DRAG_THRESHOLD = 5,
 	TOGGLE_KEY     = nil,
@@ -178,22 +180,16 @@ function Axis.create()
 	model.Name = "ComAxis"
 	Axis.model = model
 
-	local origin = root and root.Parent
-		and CFrame.new(root.AssemblyCenterOfMass) * root.CFrame.Rotation
-		or CFrame.new(0, 5, 0)
-
 	local function makePart(size, color)
 		local p = Instance.new("Part")
 		p.Size = size
 		p.Color = color
 		p.Material = Enum.Material.Neon
 		p.Anchored = true
-		p.Locked = true
 		p.CanCollide = false
 		p.CanQuery = false
 		p.CanTouch = false
 		p.CastShadow = false
-		p.CFrame = origin
 		p.Parent = model
 		table.insert(Axis.parts, p)
 	end
@@ -207,10 +203,6 @@ end
 
 function Axis.update()
 	if not root or not root.Parent then return end
-	if not Axis.model or not Axis.model.Parent then
-		if enabled then Axis.create() end
-		return
-	end
 	local cf = CFrame.new(root.AssemblyCenterOfMass) * root.CFrame.Rotation
 	for _, part in ipairs(Axis.parts) do
 		part.CFrame = cf
@@ -223,8 +215,6 @@ Emote.glitch = false
 Emote.track = nil
 Emote.dir = Vector3.new(0, 0, -1)
 Emote.savedWalkSpeed = nil
-Emote.savedAutoRotate = nil
-Emote.savedEvalState = nil
 Emote.velocity = nil
 Emote.stoppedConn = nil
 Emote.baseSpeed = 0
@@ -266,22 +256,6 @@ function Emote.boost()
 	Emote.lastBoost = os.clock()
 end
 
--- принудительно держим состояние скольжения
-function Emote.enforce()
-	if not CONFIG.FORCE_STATE then return end
-	if not humanoid or not humanoid.Parent then return end
-
-	humanoid.PlatformStand = true
-	humanoid.AutoRotate = false
-	humanoid.EvaluateStateMachine = false
-	if Emote.glitch then
-		humanoid.WalkSpeed = CONFIG.GLITCH_WALKSPEED
-	end
-	if humanoid:GetState() ~= Enum.HumanoidStateType.PlatformStanding then
-		humanoid:ChangeState(Enum.HumanoidStateType.PlatformStanding)
-	end
-end
-
 function Emote.stop()
 	if not Emote.active then return end
 
@@ -303,14 +277,9 @@ function Emote.stop()
 
 	if humanoid and humanoid.Parent then
 		humanoid.PlatformStand = false
-		humanoid.AutoRotate = Emote.savedAutoRotate ~= false
 		humanoid.WalkSpeed = Emote.savedWalkSpeed or 16
-		humanoid.EvaluateStateMachine = Emote.savedEvalState ~= false
-		humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
 	end
 	Emote.savedWalkSpeed = nil
-	Emote.savedAutoRotate = nil
-	Emote.savedEvalState = nil
 
 	if root and root.Parent then
 		root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
@@ -349,10 +318,11 @@ function Emote.start(track, wantGlitch)
 	Emote.dir = dir.Unit
 
 	Emote.savedWalkSpeed = humanoid.WalkSpeed
-	Emote.savedAutoRotate = humanoid.AutoRotate
-	Emote.savedEvalState = humanoid.EvaluateStateMachine
+	if glitch then
+		humanoid.WalkSpeed = CONFIG.GLITCH_WALKSPEED
+	end
 
-	Emote.enforce()
+	humanoid.PlatformStand = true
 
 	Emote.velocity = Instance.new("BodyVelocity")
 	Emote.velocity.MaxForce = Vector3.new(math.huge, 0, math.huge)
@@ -408,6 +378,7 @@ local function bindCharacter(newChar)
 		if not emote then return end
 
 		if Emote.active then
+			-- макрос ретриггерит ту же эмоцию → копим инерцию
 			if Emote.glitch == moon then
 				Emote.boost()
 			end
@@ -433,9 +404,7 @@ RunService.RenderStepped:Connect(function(dt)
 		Axis.update()
 	end
 
-	if Emote.active and root and root.Parent then
-		Emote.enforce()
-
+	if Emote.active and Emote.velocity and root and root.Parent then
 		local md = humanoid and humanoid.MoveDirection
 		if md and md.Magnitude > 0.05 then
 			Emote.dir = Vector3.new(md.X, 0, md.Z).Unit
@@ -446,13 +415,8 @@ RunService.RenderStepped:Connect(function(dt)
 			Emote.speed = math.max(Emote.baseSpeed, Emote.speed - CONFIG.INERTIA_DECAY_RATE * dt)
 		end
 
-		local vel = Emote.dir * Emote.speed
-		if Emote.velocity then
-			Emote.velocity.Velocity = vel
-		end
-		if CONFIG.HARD_VELOCITY then
-			root.AssemblyLinearVelocity = Vector3.new(vel.X, root.AssemblyLinearVelocity.Y, vel.Z)
-		end
+		Emote.velocity.Velocity = Emote.dir * Emote.speed
+		root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
 	end
 end)
 
