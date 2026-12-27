@@ -1,5 +1,6 @@
 --============================================================
--- ComAxis + Moonwalk Speed Glitch (с десинком через предмет)
+-- ComAxis + Moonwalk Speed Glitch (ВСЁ В ОДНОМ)
+-- Любой предмет работает
 --============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -14,17 +15,16 @@ local CONFIG = {
 
     -- Moonwalk глитч
     GLITCH_ENABLED     = true,
-    GLITCH_SPEED       = 120,           -- Скорость глитча
-    GLITCH_WALKSPEED   = 60,            -- WalkSpeed во время глитча
-    GLITCH_TOOL_NAME   = "gg",          -- Название предмета для десинка
-    REQUIRE_TOOL       = true,          -- Нужен ли предмет для активации
+    GLITCH_SPEED       = 120,
+    GLITCH_WALKSPEED   = 60,
+    REQUIRE_TOOL       = true,          -- Нужен ЛЮБОЙ предмет
     
-    -- Тайминг десинка (когда достать предмет)
-    DESYNC_AT_PROGRESS = 0.5,           -- 50% анимации (середина)
+    -- Тайминг десинка
+    DESYNC_AT_PROGRESS = 0.5,
     
     -- Десинк
-    DESYNC_OFFSET      = Vector3.new(0, 0, -8),  -- Смещение при десинке
-    DESYNC_SMOOTH      = 5,             -- Плавность десинка
+    DESYNC_OFFSET      = Vector3.new(0, 0, -8),
+    DESYNC_SMOOTH      = 5,
     
     -- Инерция
     INERTIA_ENABLED     = true,
@@ -33,8 +33,8 @@ local CONFIG = {
     INERTIA_DECAY_DELAY = 0.15,
     INERTIA_DECAY_RATE  = 140,
 
-    -- GUI
-    TOGGLE_KEY = Enum.KeyCode.F,        -- Клавиша вкл/выкл
+    -- Управление
+    TOGGLE_KEY = Enum.KeyCode.F,
 }
 
 --==================== СОСТОЯНИЕ ====================
@@ -54,7 +54,6 @@ local Emote = {
     desyncActive = false,
     desyncOffset = Vector3.new(0,0,0),
     desyncTarget = Vector3.new(0,0,0),
-    toolEquipped = false,
 }
 
 --==================== GUI ====================
@@ -77,7 +76,7 @@ button.Name = "Toggle"
 button.Size = UDim2.new(1, 0, 0, 42)
 button.Text = "COM OFF"
 button.TextSize = 16
-button.Font = Enum.Font.Code
+button.Font = Enum.Font.SourceSans
 button.TextColor3 = Color3.new(1, 1, 1)
 button.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
 button.AutoButtonColor = false
@@ -94,11 +93,10 @@ status.Position = UDim2.fromOffset(0, 46)
 status.BackgroundTransparency = 1
 status.TextColor3 = Color3.fromRGB(200, 200, 200)
 status.TextScaled = true
-status.Font = Enum.Font.Code
+status.Font = Enum.Font.SourceSans
 status.Text = "axis: OFF"
 status.Parent = panel
 
--- Индикатор инерции
 local inertiaBar = Instance.new("Frame")
 inertiaBar.Name = "InertiaBar"
 inertiaBar.Size = UDim2.new(0, 0, 0, 4)
@@ -234,16 +232,29 @@ local function updateAxis()
     end
 end
 
---==================== ПРОВЕРКА ПРЕДМЕТА ====================
-function Emote.hasTool()
-    local needle = string.lower(CONFIG.GLITCH_TOOL_NAME)
+--==================== ПРОВЕРКА ЛЮБОГО ПРЕДМЕТА ====================
+local function hasAnyTool()
     local containers = { char, LocalPlayer:FindFirstChild("Backpack") }
     for _, container in ipairs(containers) do
         if container then
             for _, tool in ipairs(container:GetChildren()) do
-                if tool:IsA("Tool") and string.find(string.lower(tool.Name), needle, 1, true) then
+                if tool:IsA("Tool") then
                     return true
                 end
+            end
+        end
+    end
+    return false
+end
+
+--==================== ДОСТАТЬ ЛЮБОЙ ПРЕДМЕТ ====================
+local function equipAnyTool()
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, tool in ipairs(backpack:GetChildren()) do
+            if tool:IsA("Tool") then
+                tool.Parent = char
+                return true
             end
         end
     end
@@ -254,24 +265,14 @@ end
 local function triggerDesync()
     if not root or not root.Parent then return end
     
-    -- Достаём предмет (если ещё не достали)
-    if CONFIG.REQUIRE_TOOL and not Emote.hasTool() then
-        local backpack = LocalPlayer:FindFirstChild("Backpack")
-        if backpack then
-            for _, tool in ipairs(backpack:GetChildren()) do
-                if tool:IsA("Tool") and string.find(string.lower(tool.Name), string.lower(CONFIG.GLITCH_TOOL_NAME), 1, true) then
-                    tool.Parent = char
-                    break
-                end
-            end
-        end
-    end
+    -- Достаём ЛЮБОЙ предмет из рюкзака
+    equipAnyTool()
     
     -- Активируем десинк
     Emote.desyncActive = true
     Emote.desyncTarget = CONFIG.DESYNC_OFFSET
     
-    -- Дополнительный импульс для глитча
+    -- Дополнительный импульс
     if root then
         local look = root.CFrame.LookVector
         root.AssemblyLinearVelocity = Vector3.new(look.X * 50, 0, look.Z * 50)
@@ -286,7 +287,7 @@ local function isMoonwalk(track)
     return string.find(string.lower(track.Animation.Name or ""), "moonwalk", 1, true) ~= nil
 end
 
-function Emote.stop()
+local function stopGlitch()
     if not Emote.active then return end
 
     Emote.active = false
@@ -315,13 +316,13 @@ function Emote.stop()
     updateInertiaBar()
 end
 
-function Emote.start(track)
+local function startGlitch(track)
     if Emote.active or not root or not root.Parent or not humanoid then return end
     if humanoid.Health <= 0 then return end
 
     local glitch = CONFIG.GLITCH_ENABLED
 
-    if glitch and CONFIG.REQUIRE_TOOL and not Emote.hasTool() then
+    if glitch and CONFIG.REQUIRE_TOOL and not hasAnyTool() then
         print("[ComAxis] глитч заблокирован: нет предмета")
         glitch = false
     end
@@ -351,7 +352,7 @@ function Emote.start(track)
     humanoid.PlatformStand = true
 
     Emote.velocity = Instance.new("BodyVelocity")
-    Emote.velocity.MaxForce = Vector3.new(math.huge, 0, math.huge)
+    Emote.velocity.MaxForce = Vector3.new(9e9, 0, 9e9)
     Emote.velocity.Velocity = Emote.dir * Emote.speed
     Emote.velocity.P = 10000
     Emote.velocity.Parent = root
@@ -373,7 +374,7 @@ function Emote.start(track)
 
     track.Stopped:Connect(function()
         if Emote.track == track then
-            Emote.stop()
+            stopGlitch()
         end
     end)
 
@@ -390,7 +391,7 @@ end
 
 local function bindCharacter(newChar)
     unbindCharacter()
-    Emote.stop()
+    stopGlitch()
 
     char = newChar
     root = newChar:WaitForChild("HumanoidRootPart")
@@ -398,7 +399,7 @@ local function bindCharacter(newChar)
     animator = humanoid:FindFirstChildOfClass("Animator") or humanoid:WaitForChild("Animator")
 
     humanoid.Died:Connect(function()
-        Emote.stop()
+        stopGlitch()
         enabled = false
         button.Text = "COM OFF"
         destroyAxis()
@@ -407,7 +408,7 @@ local function bindCharacter(newChar)
 
     newChar.AncestryChanged:Connect(function()
         if not newChar:IsDescendantOf(workspace) then
-            Emote.stop()
+            stopGlitch()
         end
     end)
 
@@ -427,13 +428,13 @@ local function bindCharacter(newChar)
             return
         end
 
-        Emote.start(track)
+        startGlitch(track)
     end)
 end
 
 LocalPlayer.CharacterAdded:Connect(bindCharacter)
 if LocalPlayer.Character then
-    task.spawn(bindCharacter, LocalPlayer.Character)
+    task.defer(bindCharacter, LocalPlayer.Character)
 end
 
 --==================== ЦИКЛ ====================
@@ -459,7 +460,6 @@ RunService.RenderStepped:Connect(function(dt)
         -- Десинк
         if Emote.desyncActive then
             Emote.desyncOffset = Emote.desyncOffset:Lerp(Emote.desyncTarget, CONFIG.DESYNC_SMOOTH * dt)
-            -- Визуально смещаем персонажа (только рендер)
             root.CFrame = root.CFrame + Emote.desyncOffset
         elseif Emote.desyncOffset.Magnitude > 0.1 then
             Emote.desyncOffset = Emote.desyncOffset:Lerp(Vector3.new(0,0,0), CONFIG.DESYNC_SMOOTH * dt)
@@ -484,6 +484,7 @@ local function toggle()
         enabled = false
         button.Text = "COM OFF"
         destroyAxis()
+        stopGlitch()
     end
     refreshStatus()
 end
@@ -507,7 +508,7 @@ end
 
 --==================== ОЧИСТКА ====================
 local function cleanup()
-    Emote.stop()
+    stopGlitch()
     destroyAxis()
     if gui then
         gui:Destroy()
