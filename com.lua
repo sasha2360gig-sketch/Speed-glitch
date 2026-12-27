@@ -1,105 +1,211 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
 local player = Players.LocalPlayer
+local character, root, humanoid, animator
+local comEnabled = false
+local glitchFixEnabled = true
 
-local rootPart
-local enabled = false
-local axisModel
-local xAxis, yAxis, zAxis
+-- Оптимальные настройки под античит MM2 (выше 35 возможны откаты сервером)
+local GLITCH_SPEED = 33
+local ACCEL_RATE = 0.35
 
--- === Настройки ===
-local LENGTH = 3    -- длина лучей
-local THICK = 0.2   -- толщина
+local axisModel, renderConn
+local originalFriction = {}
 
--- === GUI ===
+-- Список стандартных анимаций, которые НЕ являются эмоциями
+local DEFAULT_ANIMS = {
+	["walk"] = true, ["run"] = true, ["jump"] = true,
+	["fall"] = true, ["idle"] = true, ["climb"] = true, ["swim"] = true
+}
+
+-- Создание интерфейса
 local gui = Instance.new("ScreenGui")
-gui.Name = "COM_Axes_GUI"
+gui.Name = "MM2_COM_EmoteGlitch"
 gui.ResetOnSpawn = false
-gui.Parent = player:WaitForChild("PlayerGui")
+gui.Parent = gethui and gethui() or game:GetService("CoreGui") or player:WaitForChild("PlayerGui")
 
-local button = Instance.new("TextButton")
-button.Size = UDim2.new(0, 120, 0, 40)
-button.Position = UDim2.new(0, 10, 0, 10)
-button.Text = "COM OFF"
-button.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-button.TextColor3 = Color3.new(1, 1, 1)
-button.Font = Enum.Font.GothamBold
-button.TextSize = 16
-button.Parent = gui
+-- Кнопка центра масс
+local comButton = Instance.new("TextButton")
+comButton.Size = UDim2.new(0, 160, 0, 36)
+comButton.Position = UDim2.new(0, 10, 0, 10)
+comButton.Text = "COM: OFF"
+comButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+comButton.TextColor3 = Color3.new(1, 1, 1)
+comButton.Font = Enum.Font.SourceSansBold
+comButton.TextSize = 15
+comButton.Draggable = true
+comButton.Active = true
+comButton.Parent = gui
 
--- === Видимость (у Model нет Enabled, прячем через Parent) ===
-local function setVisible(v)
-    if axisModel then
-        axisModel.Parent = v and workspace or nil
-    end
+-- Кнопка спид глитча для MM2
+local glitchButton = Instance.new("TextButton")
+glitchButton.Size = UDim2.new(0, 160, 0, 36)
+glitchButton.Position = UDim2.new(0, 10, 0, 52)
+glitchButton.Text = "MM2 GLITCH [Z]: ON"
+glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
+glitchButton.TextColor3 = Color3.new(1, 1, 1)
+glitchButton.Font = Enum.Font.SourceSansBold
+glitchButton.TextSize = 15
+glitchButton.Draggable = true
+glitchButton.Active = true
+glitchButton.Parent = gui
+
+local function cleanupAxis()
+	if renderConn then
+		renderConn:Disconnect()
+		renderConn = nil
+	end
+	if axisModel then
+		axisModel:Destroy()
+		axisModel = nil
+	end
 end
 
--- === Персонаж ===
+-- Определение активной эмоции (включая кастомные эмоции из инвентаря MM2)
+local function isPlayingEmote()
+	if not animator then return false end
+	for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+		if track.IsPlaying then
+			local name = track.Name:lower()
+			-- Исключаем базовые движения и анимации держания ножа/пистолета
+			if not DEFAULT_ANIMS[name] and not name:find("tool") and not name:find("hold") then
+				if track.Priority == Enum.AnimationPriority.Action or track.Priority == Enum.AnimationPriority.Movement then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function setSlippery(state)
+	if not character then return end
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") then
+			if state then
+				if not originalFriction[part] then
+					originalFriction[part] = part.CustomPhysicalProperties
+				end
+				part.CustomPhysicalProperties = PhysicalProperties.new(0.7, 0, 0, 100, 100)
+			else
+				part.CustomPhysicalProperties = originalFriction[part]
+			end
+		end
+	end
+	if not state then
+		table.clear(originalFriction)
+	end
+end
+
 local function updateCharacter(char)
-    rootPart = char:WaitForChild("HumanoidRootPart")
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if hum then
-        hum.Died:Connect(function()
-            enabled = false
-            button.Text = "COM OFF"
-            setVisible(false)
-        end)
-    end
+	character = char
+	root = char:WaitForChild("HumanoidRootPart")
+	humanoid = char:WaitForChild("Humanoid")
+	animator = humanoid:WaitForChild("Animator")
+	table.clear(originalFriction)
+
+	humanoid.Died:Connect(function()
+		comEnabled = false
+		comButton.Text = "COM: OFF"
+		cleanupAxis()
+	end)
 end
 
 player.CharacterAdded:Connect(updateCharacter)
 if player.Character then
-    updateCharacter(player.Character)
+	updateCharacter(player.Character)
 end
 
--- === Создание осей (один раз) ===
-local function createAxes()
-    if axisModel then return end
+local function createAxis()
+	cleanupAxis()
+	axisModel = Instance.new("Model")
+	axisModel.Parent = workspace
 
-    axisModel = Instance.new("Model")
-    axisModel.Name = "COM_Axes"
+	local function makePart(size, color)
+		local p = Instance.new("Part")
+		p.Size = size
+		p.Color = color
+		p.Material = Enum.Material.Neon
+		p.Anchored = true
+		p.CanCollide = false
+		p.Parent = axisModel
+		return p
+	end
 
-    local function makePart(name, size, color)
-        local p = Instance.new("Part")
-        p.Name = name
-        p.Size = size
-        p.Color = color
-        p.Material = Enum.Material.Neon
-        p.Anchored = true
-        p.CanCollide = false
-        p.CanQuery = false   -- чтобы не мешать raycast'ам игры
-        p.CanTouch = false
-        p.CastShadow = false
-        p.Parent = axisModel
-        return p
-    end
+	local x = makePart(Vector3.new(3, 0.3, 0.3), Color3.fromRGB(255, 0, 0))
+	local y = makePart(Vector3.new(0.3, 3, 0.3), Color3.fromRGB(0, 255, 0))
+	local z = makePart(Vector3.new(0.3, 0.3, 3), Color3.fromRGB(0, 0, 255))
 
-    -- Цвета и направления как на видео:
-    -- зелёный — вправо, красный — вниз, синий — вперёд
-    xAxis = makePart("X_Axis", Vector3.new(LENGTH, THICK, THICK), Color3.fromRGB(0, 255, 0))
-    yAxis = makePart("Y_Axis", Vector3.new(THICK, LENGTH, THICK), Color3.fromRGB(255, 0, 0))
-    zAxis = makePart("Z_Axis", Vector3.new(THICK, THICK, LENGTH), Color3.fromRGB(0, 0, 255))
+	renderConn = RunService.RenderStepped:Connect(function()
+		if comEnabled and root and root.Parent then
+			local pos = root.AssemblyCenterOfMass
+			local rot = root.CFrame - root.Position
+			local cf = CFrame.new(pos) * rot
+			x.CFrame = cf
+			y.CFrame = cf
+			z.CFrame = cf
+		end
+	end)
 end
 
--- === Обновление каждый кадр ===
-RunService.RenderStepped:Connect(function()
-    if not enabled or not rootPart or not rootPart.Parent or not axisModel then return end
+-- Цикл физического скольжения под MM2
+local wasSliding = false
+RunService.Heartbeat:Connect(function()
+	if not (root and root.Parent and humanoid and humanoid.Health > 0) then return end
 
-    -- Центр масс + поворот персонажа
-    local base = CFrame.new(rootPart.AssemblyCenterOfMass) * rootPart.CFrame.Rotation
-    local h = LENGTH / 2  -- луч начинается ровно в центре масс
+	if glitchFixEnabled and isPlayingEmote() and humanoid.MoveDirection.Magnitude > 0 then
+		if not wasSliding then
+			setSlippery(true)
+			wasSliding = true
+		end
 
-    xAxis.CFrame = base * CFrame.new(h, 0, 0)   -- вправо
-    yAxis.CFrame = base * CFrame.new(0, -h, 0)  -- вниз
-    zAxis.CFrame = base * CFrame.new(0, 0, -h)  -- вперёд
+		local currentVel = root.AssemblyLinearVelocity
+		local targetDir = humanoid.MoveDirection.Unit
+		local targetHorizontal = targetDir * GLITCH_SPEED
+
+		local newX = currentVel.X + (targetHorizontal.X - currentVel.X) * ACCEL_RATE
+		local newZ = currentVel.Z + (targetHorizontal.Z - currentVel.Z) * ACCEL_RATE
+
+		root.AssemblyLinearVelocity = Vector3.new(newX, currentVel.Y, newZ)
+	else
+		if wasSliding then
+			setSlippery(false)
+			wasSliding = false
+		end
+	end
 end)
 
--- === Кнопка ===
-button.MouseButton1Click:Connect(function()
-    enabled = not enabled
-    button.Text = enabled and "COM ON" or "COM OFF"
-    if enabled then
-        createAxes()
-    end
-    setVisible(enabled)
+local function toggleGlitch()
+	glitchFixEnabled = not glitchFixEnabled
+	if glitchFixEnabled then
+		glitchButton.Text = "MM2 GLITCH [Z]: ON"
+		glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
+	else
+		glitchButton.Text = "MM2 GLITCH [Z]: OFF"
+		glitchButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+		setSlippery(false)
+		wasSliding = false
+	end
+end
+
+comButton.MouseButton1Click:Connect(function()
+	comEnabled = not comEnabled
+	if comEnabled then
+		comButton.Text = "COM: ON"
+		createAxis()
+	else
+		comButton.Text = "COM: OFF"
+		cleanupAxis()
+	end
+end)
+
+glitchButton.MouseButton1Click:Connect(toggleGlitch)
+
+-- Быстрое переключение на клавишу Z
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if not gameProcessed and input.KeyCode == Enum.KeyCode.Z then
+		toggleGlitch()
+	end
 end)
