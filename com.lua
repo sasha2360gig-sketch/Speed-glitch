@@ -4,32 +4,37 @@ local UserInputService = game:GetService("UserInputService")
 
 local player = Players.LocalPlayer
 local character, root, humanoid, animator
+local rootJoint, defaultRootC0
 local comEnabled = true
 local glitchFixEnabled = true
 
--- Настройки физики и реакции на макрос
-local BASE_GLITCH_SPEED = 24   -- Базовая скорость при десинке без макроса
-local MAX_MACRO_SPEED = 36     -- Максимальная скорость при активном спаме макросом (лимит под MM2)
-local MACRO_GAIN = 2.8         -- Насколько сильно каждый тик макроса разгоняет игрока
-local MACRO_DECAY = 0.92       -- Плавность затухания разгона, если отпустить макрос
-local CROSS_FORWARD_OFFSET = 6 -- Смещение креста вперёд при десинке
-local EMOTE_HALF_POINT = 0.45  -- Половина пути эмоции
+-- Настройки скорости и разблокировки от макроса
+local BASE_GLITCH_SPEED = 24     -- Стартовая скорость при входе в глитч
+local NORMAL_ACCEL = 0.85        -- Набор оборотов без макроса до предела 76
+local NORMAL_CAP = 76            -- Стандартный предел скорости без макроса
+
+local UNLOCKED_MAX_SPEED = 150   -- Разблокированный предел скорости при работе вашего макроса
+local MACRO_ACCEL = 2.4          -- Ускорение сверх 76 за каждый тик вашего макроса
+local MACRO_DECAY = 0.95         -- Плавный возврат к 76, когда макрос выключен
+
+local CROSS_FORWARD_OFFSET = 6   -- Смещение креста вперёд при десинке
+local EMOTE_HALF_POINT = 0.45    -- Половина пути эмоции
 
 local axisModel, renderConn
 local originalFriction = {}
 local standardAnimIds = {}
 local isDesynced = false
-local currentBoost = 0
-local lastLookVector = Vector3.new(0, 0, -1)
+local currentSpeed = BASE_GLITCH_SPEED
+local lastCamLook = Vector3.new(0, 0, -1)
 
 -- Интерфейс
 local gui = Instance.new("ScreenGui")
-gui.Name = "MM2_V3_MacroPhysics"
+gui.Name = "MM2_V3_SpeedUnlocker"
 gui.ResetOnSpawn = false
 gui.Parent = gethui and gethui() or game:GetService("CoreGui") or player:WaitForChild("PlayerGui")
 
 local comButton = Instance.new("TextButton")
-comButton.Size = UDim2.new(0, 175, 0, 36)
+comButton.Size = UDim2.new(0, 210, 0, 36)
 comButton.Position = UDim2.new(0, 10, 0, 10)
 comButton.Text = "COM: ON"
 comButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
@@ -41,9 +46,9 @@ comButton.Active = true
 comButton.Parent = gui
 
 local glitchButton = Instance.new("TextButton")
-glitchButton.Size = UDim2.new(0, 175, 0, 36)
+glitchButton.Size = UDim2.new(0, 210, 0, 36)
 glitchButton.Position = UDim2.new(0, 10, 0, 52)
-glitchButton.Text = "MACRO BOOST [Z]: ON"
+glitchButton.Text = "SG [Z]: ON | SPD: 24"
 glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
 glitchButton.TextColor3 = Color3.new(1, 1, 1)
 glitchButton.Font = Enum.Font.SourceSansBold
@@ -61,6 +66,18 @@ local function cleanupAxis()
 		axisModel:Destroy()
 		axisModel = nil
 	end
+end
+
+local function findRootJoint(char)
+	local lowerTorso = char:FindFirstChild("LowerTorso")
+	if lowerTorso and lowerTorso:FindFirstChild("Root") then
+		return lowerTorso.Root
+	end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if hrp and hrp:FindFirstChild("RootJoint") then
+		return hrp.RootJoint
+	end
+	return nil
 end
 
 local function cacheStandardAnimations(char)
@@ -102,10 +119,28 @@ local function hasEquippedTool()
 	return false
 end
 
+local function freezeWalkAnimations(freeze)
+	if not animator then return end
+	for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+		local name = track.Name:lower()
+		if name:find("walk") or name:find("run") then
+			if freeze then
+				track:AdjustSpeed(0)
+			else
+				track:AdjustSpeed(1)
+			end
+		end
+	end
+end
+
 local function setUnnaturalPhysics(state)
 	if not character or not humanoid then return end
-	-- Отключаем стандартный плавный поворот персонажа, чтобы движение выглядело как жёсткий физический глайд
-	humanoid.AutoRotate = not state
+	humanoid.AutoRotate = true
+	freezeWalkAnimations(state)
+
+	if not state and rootJoint and defaultRootC0 then
+		rootJoint.C0 = defaultRootC0
+	end
 
 	for _, part in ipairs(character:GetDescendants()) do
 		if part:IsA("BasePart") then
@@ -113,8 +148,7 @@ local function setUnnaturalPhysics(state)
 				if not originalFriction[part] then
 					originalFriction[part] = part.CustomPhysicalProperties
 				end
-				-- Нулевое трение и высокая упругость для скольжения по поверхности
-				part.CustomPhysicalProperties = PhysicalProperties.new(0.5, 0, 0.2, 100, 100)
+				part.CustomPhysicalProperties = PhysicalProperties.new(0.4, 0, 0.3, 100, 100)
 			else
 				part.CustomPhysicalProperties = originalFriction[part]
 			end
@@ -170,12 +204,19 @@ local function updateCharacter(char)
 	animator = humanoid:WaitForChild("Animator")
 	table.clear(originalFriction)
 	isDesynced = false
-	currentBoost = 0
-	lastLookVector = root.CFrame.LookVector
+	currentSpeed = BASE_GLITCH_SPEED
 
-	task.defer(function()
-		cacheStandardAnimations(char)
-	end)
+	task.wait(0.2)
+	rootJoint = findRootJoint(char)
+	if rootJoint then
+		defaultRootC0 = rootJoint.C0
+	end
+	cacheStandardAnimations(char)
+
+	local cam = workspace.CurrentCamera
+	if cam then
+		lastCamLook = cam.CFrame.LookVector
+	end
 
 	if comEnabled then
 		createAxis()
@@ -183,7 +224,7 @@ local function updateCharacter(char)
 
 	humanoid.Died:Connect(function()
 		isDesynced = false
-		currentBoost = 0
+		currentSpeed = BASE_GLITCH_SPEED
 		cleanupAxis()
 	end)
 end
@@ -193,34 +234,50 @@ if player.Character then
 	updateCharacter(player.Character)
 end
 
--- Отслеживание тиков вашего макроса (резкие изменения угла поворота или спам ввода)
+-- Отслеживание тиков вашего внешнего макроса (без добавления самого макроса)
 local macroInputPulse = 0
+
+local function toggleGlitch()
+	glitchFixEnabled = not glitchFixEnabled
+	if glitchFixEnabled then
+		glitchButton.Text = "SG [Z]: ON | SPD: " .. math.floor(currentSpeed)
+		glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
+	else
+		glitchButton.Text = "SG [Z]: OFF"
+		glitchButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+		setUnnaturalPhysics(false)
+		isDesynced = false
+		currentSpeed = BASE_GLITCH_SPEED
+	end
+end
+
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then return end
 	if input.KeyCode == Enum.KeyCode.Z then
-		glitchFixEnabled = not glitchFixEnabled
-		if glitchFixEnabled then
-			glitchButton.Text = "MACRO BOOST [Z]: ON"
-			glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
-		else
-			glitchButton.Text = "MACRO BOOST [Z]: OFF"
-			glitchButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-			setUnnaturalPhysics(false)
-			isDesynced = false
-			currentBoost = 0
-		end
+		toggleGlitch()
 		return
 	end
 
-	-- Реакция на быстрые нажатия клавиш макроса (A/D, Shift, Ctrl, стрелки)
+	-- Детект работы вашего макроса (Shift, Ctrl, I/O, A/D, боковые кнопки мыши)
 	if input.KeyCode == Enum.KeyCode.A or input.KeyCode == Enum.KeyCode.D
 		or input.KeyCode == Enum.KeyCode.LeftShift or input.KeyCode == Enum.KeyCode.RightShift
-		or input.KeyCode == Enum.KeyCode.LeftControl then
-		macroInputPulse = math.min(macroInputPulse + 1, 5)
+		or input.KeyCode == Enum.KeyCode.LeftControl
+		or input.KeyCode == Enum.KeyCode.I or input.KeyCode == Enum.KeyCode.O
+		or input.UserInputType == Enum.UserInputType.MouseButton4
+		or input.UserInputType == Enum.UserInputType.MouseButton5 then
+		macroInputPulse = math.min(macroInputPulse + 1.5, 6)
 	end
 end)
 
--- Основной цикл: детект макроса + неестественное скольжение
+UserInputService.InputChanged:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	-- Детект макроса через колесо мыши (Scroll / Zoom)
+	if input.UserInputType == Enum.UserInputType.MouseWheel then
+		macroInputPulse = math.min(macroInputPulse + 2, 6)
+	end
+end)
+
+-- Основной цикл: набор скорости до 76 -> разблокировка свыше 76 при работе вашего макроса
 local wasSliding = false
 RunService.Heartbeat:Connect(function()
 	if not (root and root.Parent and humanoid and humanoid.Health > 0) then return end
@@ -239,84 +296,34 @@ RunService.Heartbeat:Connect(function()
 		isDesynced = false
 	end
 
-	-- 2. Измеряем резкость поворота корпуса (работа макроса на флики / шифт-лок)
-	local currentLook = root.CFrame.LookVector
-	local dot = math.clamp(lastLookVector:Dot(currentLook), -1, 1)
-	local angleDelta = math.acos(dot) -- радианы за кадр
-	lastLookVector = currentLook
+	-- 2. Проверка активности вашего макроса (резкие повороты камеры/Shift-Lock или ввод)
+	local cam = workspace.CurrentCamera
+	local currentLook = cam and cam.CFrame.LookVector or root.CFrame.LookVector
+	local dot = math.clamp(lastCamLook:Dot(currentLook), -1, 1)
+	local angleDelta = math.acos(dot)
+	lastCamLook = currentLook
 
-	-- Если есть резкий поворот (> 0.12 рад/кадр) или быстрые нажатия от макроса
-	if angleDelta > 0.12 or macroInputPulse > 0 then
-		currentBoost = math.min(currentBoost + MACRO_GAIN, MAX_MACRO_SPEED - BASE_GLITCH_SPEED)
-		macroInputPulse = math.max(macroInputPulse - 0.5, 0)
-	else
-		currentBoost = currentBoost * MACRO_DECAY
-		if currentBoost < 0.1 then currentBoost = 0 end
-	end
+	local macroDetected = (angleDelta > 0.08) or (macroInputPulse > 0)
 
-	-- 3. Применяем физику только когда активна эмоция или десинк
 	if glitchFixEnabled and (emoteTrack or isDesynced) then
 		if not wasSliding then
 			setUnnaturalPhysics(true)
 			wasSliding = true
 		end
 
-		-- Скорость растёт пропорционально работе вашего макроса
-		local targetSpeed = BASE_GLITCH_SPEED + currentBoost
-		local moveDir = humanoid.MoveDirection
+		freezeWalkAnimations(true)
 
-		if moveDir.Magnitude > 0 then
-			-- Толкаем по направлению движения с жёсткой фиксацией инерции (без анимации шага)
-			local currentVel = root.AssemblyLinearVelocity
-			local flatDir = Vector3.new(moveDir.X, 0, moveDir.Z).Unit
-			root.AssemblyLinearVelocity = Vector3.new(
-				flatDir.X * targetSpeed,
-				currentVel.Y,
-				flatDir.Z * targetSpeed
-			)
-		elseif currentBoost > 1 then
-			-- Если макрос спамит даже без зажатого W, толкаем по вектору взгляда (как при флике)
-			local currentVel = root.AssemblyLinearVelocity
-			local flatLook = Vector3.new(currentLook.X, 0, currentLook.Z).Unit
-			root.AssemblyLinearVelocity = Vector3.new(
-				flatLook.X * targetSpeed,
-				currentVel.Y,
-				flatLook.Z * targetSpeed
-			)
+		if macroDetected then
+			-- Ваш макрос разблокирует лимит 76 и разгоняет игрока дальше (до 150)
+			currentSpeed = math.min(currentSpeed + MACRO_ACCEL, UNLOCKED_MAX_SPEED)
+			macroInputPulse = math.max(macroInputPulse - 0.6, 0)
+		else
+			if currentSpeed < NORMAL_CAP then
+				-- Без макроса обороты сами растут и упираются в предел 76
+				currentSpeed = math.min(currentSpeed + NORMAL_ACCEL, NORMAL_CAP)
+			elseif currentSpeed > NORMAL_CAP then
+				-- Если макрос отпущен, скорость плавно возвращается обратно к пределу 76
+				currentSpeed = math.max(NORMAL_CAP, currentSpeed * MACRO_DECAY)
+			end
 		end
-	else
-		if wasSliding then
-			setUnnaturalPhysics(false)
-			wasSliding = false
-		end
-		currentBoost = 0
-	end
-end)
 
-comButton.MouseButton1Click:Connect(function()
-	comEnabled = not comEnabled
-	if comEnabled then
-		comButton.Text = "COM: ON"
-		comButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
-		createAxis()
-	else
-		comButton.Text = "COM: OFF"
-		comButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-		cleanupAxis()
-	end
-end)
-
-glitchButton.MouseButton1Click:Connect(function()
-	glitchFixEnabled = not glitchFixEnabled
-	if glitchFixEnabled then
-		glitchButton.Text = "MACRO BOOST [Z]: ON"
-		glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
-	else
-		glitchButton.Text = "MACRO BOOST [Z]: OFF"
-		glitchButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-		setUnnaturalPhysics(false)
-		isDesynced = false
-		currentBoost = 0
-		wasSliding = false
-	end
-end)
