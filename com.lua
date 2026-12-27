@@ -4,37 +4,28 @@ local UserInputService = game:GetService("UserInputService")
 
 local player = Players.LocalPlayer
 local character, root, humanoid, animator
-local rootJoint, defaultRootC0
 local comEnabled = true
 local glitchFixEnabled = true
 
--- Настройки скорости и разблокировки от макроса
-local BASE_GLITCH_SPEED = 24
-local NORMAL_ACCEL = 0.85
-local NORMAL_CAP = 76
-local UNLOCKED_MAX_SPEED = 150
-local MACRO_ACCEL = 2.4
-local MACRO_DECAY = 0.95
-local CROSS_FORWARD_OFFSET = 6
-local EMOTE_HALF_POINT = 0.45
+-- Настройки
+local GLITCH_SPEED = 33        -- Безопасная скорость под MM2
+local ACCEL_RATE = 0.4         -- Плавность набора скорости
+local CROSS_FORWARD_OFFSET = 6 -- Насколько студов крест смещается вперёд при десинке
+local EMOTE_HALF_POINT = 0.45  -- Половина пути эмоции (0.45 = 45%)
 
 local axisModel, renderConn
 local originalFriction = {}
 local standardAnimIds = {}
 local isDesynced = false
-local currentSpeed = BASE_GLITCH_SPEED
-local lastCamLook = Vector3.new(0, 0, -1)
-local macroInputPulse = 0
-local wasSliding = false
 
--- Интерфейс (через PlayerGui, как в вашем рабочем варианте)
+-- Интерфейс
 local gui = Instance.new("ScreenGui")
-gui.Name = "MM2_V3_SpeedUnlocker"
+gui.Name = "MM2_V3_EmoteDesync"
 gui.ResetOnSpawn = false
-gui.Parent = player:WaitForChild("PlayerGui")
+gui.Parent = gethui and gethui() or game:GetService("CoreGui") or player:WaitForChild("PlayerGui")
 
 local comButton = Instance.new("TextButton")
-comButton.Size = UDim2.new(0, 210, 0, 36)
+comButton.Size = UDim2.new(0, 175, 0, 36)
 comButton.Position = UDim2.new(0, 10, 0, 10)
 comButton.Text = "COM: ON"
 comButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
@@ -46,9 +37,9 @@ comButton.Active = true
 comButton.Parent = gui
 
 local glitchButton = Instance.new("TextButton")
-glitchButton.Size = UDim2.new(0, 210, 0, 36)
+glitchButton.Size = UDim2.new(0, 175, 0, 36)
 glitchButton.Position = UDim2.new(0, 10, 0, 52)
-glitchButton.Text = "SG [Z]: ON | SPD: 24"
+glitchButton.Text = "EMOTE DESYNC [Z]: ON"
 glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
 glitchButton.TextColor3 = Color3.new(1, 1, 1)
 glitchButton.Font = Enum.Font.SourceSansBold
@@ -68,18 +59,7 @@ local function cleanupAxis()
 	end
 end
 
-local function findRootJoint(char)
-	local lowerTorso = char:FindFirstChild("LowerTorso")
-	if lowerTorso and lowerTorso:FindFirstChild("Root") then
-		return lowerTorso.Root
-	end
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	if hrp and hrp:FindFirstChild("RootJoint") then
-		return hrp.RootJoint
-	end
-	return nil
-end
-
+-- Кэш стандартных анимаций
 local function cacheStandardAnimations(char)
 	table.clear(standardAnimIds)
 	local animateScript = char:FindFirstChild("Animate")
@@ -92,12 +72,14 @@ local function cacheStandardAnimations(char)
 	end
 end
 
+-- Возвращает активный трек купленной эмоции (Moonwalk и др.)
 local function getActiveBoughtEmoteTrack()
 	if not animator then return nil end
 	for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
 		if track.IsPlaying and track.Animation then
 			local animId = track.Animation.AnimationId
 			local animName = track.Name:lower()
+
 			if animId ~= "" and not standardAnimIds[animId] then
 				if not animName:find("tool") and not animName:find("knife") and not animName:find("gun") then
 					return track
@@ -108,6 +90,7 @@ local function getActiveBoughtEmoteTrack()
 	return nil
 end
 
+-- Проверка, держит ли персонаж предмет (Tool) в руках
 local function hasEquippedTool()
 	if not character then return false end
 	for _, item in ipairs(character:GetChildren()) do
@@ -118,32 +101,15 @@ local function hasEquippedTool()
 	return false
 end
 
-local function freezeWalkAnimations(freeze)
-	if not animator then return end
-	for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-		local name = track.Name:lower()
-		if name:find("walk") or name:find("run") then
-			track:AdjustSpeed(freeze and 0 or 1)
-		end
-	end
-end
-
-local function setUnnaturalPhysics(state)
-	if not character or not humanoid then return end
-	humanoid.AutoRotate = true
-	freezeWalkAnimations(state)
-
-	if not state and rootJoint and defaultRootC0 then
-		rootJoint.C0 = defaultRootC0
-	end
-
+local function setSlippery(state)
+	if not character then return end
 	for _, part in ipairs(character:GetDescendants()) do
 		if part:IsA("BasePart") then
 			if state then
 				if not originalFriction[part] then
 					originalFriction[part] = part.CustomPhysicalProperties
 				end
-				part.CustomPhysicalProperties = PhysicalProperties.new(0.4, 0, 0.3, 100, 100)
+				part.CustomPhysicalProperties = PhysicalProperties.new(0.7, 0, 0, 100, 100)
 			else
 				part.CustomPhysicalProperties = originalFriction[part]
 			end
@@ -179,9 +145,12 @@ local function createAxis()
 			local pos = root.AssemblyCenterOfMass
 			local rot = root.CFrame - root.Position
 			local cf = CFrame.new(pos) * rot
+
+			-- Крест смещается вперёд ТОЛЬКО в момент активного десинка
 			if isDesynced then
 				cf = cf * CFrame.new(0, 0, -CROSS_FORWARD_OFFSET)
 			end
+
 			x.CFrame = cf
 			y.CFrame = cf
 			z.CFrame = cf
@@ -196,19 +165,10 @@ local function updateCharacter(char)
 	animator = humanoid:WaitForChild("Animator")
 	table.clear(originalFriction)
 	isDesynced = false
-	currentSpeed = BASE_GLITCH_SPEED
 
-	task.wait(0.2)
-	rootJoint = findRootJoint(char)
-	if rootJoint then
-		defaultRootC0 = rootJoint.C0
-	end
-	cacheStandardAnimations(char)
-
-	local cam = workspace.CurrentCamera
-	if cam then
-		lastCamLook = cam.CFrame.LookVector
-	end
+	task.defer(function()
+		cacheStandardAnimations(char)
+	end)
 
 	if comEnabled then
 		createAxis()
@@ -216,7 +176,6 @@ local function updateCharacter(char)
 
 	humanoid.Died:Connect(function()
 		isDesynced = false
-		currentSpeed = BASE_GLITCH_SPEED
 		cleanupAxis()
 	end)
 end
@@ -226,111 +185,81 @@ if player.Character then
 	updateCharacter(player.Character)
 end
 
-local function toggleGlitch()
-	glitchFixEnabled = not glitchFixEnabled
-	if glitchFixEnabled then
-		glitchButton.Text = "SG [Z]: ON | SPD: " .. math.floor(currentSpeed)
-		glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
-	else
-		glitchButton.Text = "SG [Z]: OFF"
-		glitchButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-		setUnnaturalPhysics(false)
-		isDesynced = false
-		currentSpeed = BASE_GLITCH_SPEED
-	end
-end
-
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if gameProcessed then return end
-	if input.KeyCode == Enum.KeyCode.Z then
-		toggleGlitch()
-		return
-	end
-
-	if input.KeyCode == Enum.KeyCode.A or input.KeyCode == Enum.KeyCode.D
-		or input.KeyCode == Enum.KeyCode.LeftShift or input.KeyCode == Enum.KeyCode.RightShift
-		or input.KeyCode == Enum.KeyCode.LeftControl
-		or input.KeyCode == Enum.KeyCode.I or input.KeyCode == Enum.KeyCode.O
-		or input.UserInputType == Enum.UserInputType.MouseButton4
-		or input.UserInputType == Enum.UserInputType.MouseButton5 then
-		macroInputPulse = math.min(macroInputPulse + 1.5, 6)
-	end
-end)
-
-UserInputService.InputChanged:Connect(function(input, gameProcessed)
-	if gameProcessed then return end
-	if input.UserInputType == Enum.UserInputType.MouseWheel then
-		macroInputPulse = math.min(macroInputPulse + 2, 6)
-	end
-end)
-
+-- Основной цикл: проверка десинка и физика скольжения
+local wasSliding = false
 RunService.Heartbeat:Connect(function()
 	if not (root and root.Parent and humanoid and humanoid.Health > 0) then return end
 
 	local emoteTrack = glitchFixEnabled and getActiveBoughtEmoteTrack() or nil
 	local equipped = hasEquippedTool()
 
+	-- Десинк включается только когда на половине эмоции достаётся предмет
 	if emoteTrack and equipped then
 		local len = emoteTrack.Length
 		local progress = (len > 0) and (emoteTrack.TimePosition / len) or 0.5
+
 		if progress >= EMOTE_HALF_POINT then
 			isDesynced = true
 		end
 	elseif not equipped then
+		-- Когда предмет убран из рук — десинк отключается, крест возвращается в персонажа
 		isDesynced = false
 	end
 
-	local cam = workspace.CurrentCamera
-	local currentLook = cam and cam.CFrame.LookVector or root.CFrame.LookVector
-	local dot = math.clamp(lastCamLook:Dot(currentLook), -1, 1)
-	local angleDelta = math.acos(dot)
-	lastCamLook = currentLook
-
-	local macroDetected = (angleDelta > 0.08) or (macroInputPulse > 0)
-
-	if glitchFixEnabled and (emoteTrack or isDesynced) then
+	-- Физика скольжения (работает во время эмоции или активного десинка)
+	if (emoteTrack or isDesynced) and humanoid.MoveDirection.Magnitude > 0 then
 		if not wasSliding then
-			setUnnaturalPhysics(true)
+			setSlippery(true)
 			wasSliding = true
 		end
 
-		freezeWalkAnimations(true)
-
-		if macroDetected then
-			currentSpeed = math.min(currentSpeed + MACRO_ACCEL, UNLOCKED_MAX_SPEED)
-			macroInputPulse = math.max(macroInputPulse - 0.6, 0)
-		else
-			if currentSpeed < NORMAL_CAP then
-				currentSpeed = math.min(currentSpeed + NORMAL_ACCEL, NORMAL_CAP)
-			elseif currentSpeed > NORMAL_CAP then
-				currentSpeed = math.max(NORMAL_CAP, currentSpeed * MACRO_DECAY)
-			end
-		end
-
-		if rootJoint and defaultRootC0 then
-			local ratio = math.clamp((currentSpeed - BASE_GLITCH_SPEED) / (UNLOCKED_MAX_SPEED - BASE_GLITCH_SPEED), 0, 1)
-			local tiltAngle = math.rad(28 * ratio)
-			local wobble = math.sin(tick() * 32) * math.rad(5 * ratio)
-			rootJoint.C0 = defaultRootC0 * CFrame.Angles(tiltAngle, wobble, -wobble)
-		end
-
-		local moveDir = humanoid.MoveDirection
 		local currentVel = root.AssemblyLinearVelocity
+		local targetDir = humanoid.MoveDirection.Unit
+		local targetHorizontal = targetDir * GLITCH_SPEED
 
-		if moveDir.Magnitude > 0 then
-			local flatDir = Vector3.new(moveDir.X, 0, moveDir.Z).Unit
-			root.AssemblyLinearVelocity = Vector3.new(flatDir.X * currentSpeed, currentVel.Y, flatDir.Z * currentSpeed)
-		elseif currentSpeed > BASE_GLITCH_SPEED + 2 then
-			local flatLook = Vector3.new(currentLook.X, 0, currentLook.Z).Unit
-			root.AssemblyLinearVelocity = Vector3.new(flatLook.X * currentSpeed, currentVel.Y, flatLook.Z * currentSpeed)
-		end
+		local newX = currentVel.X + (targetHorizontal.X - currentVel.X) * ACCEL_RATE
+		local newZ = currentVel.Z + (targetHorizontal.Z - currentVel.Z) * ACCEL_RATE
 
-		if currentSpeed > NORMAL_CAP + 1 then
-			glitchButton.Text = "SG [Z]: UNLOCKED | " .. math.floor(currentSpeed)
-			glitchButton.BackgroundColor3 = Color3.fromRGB(160, 50, 30)
-		else
-			glitchButton.Text = "SG [Z]: ON | SPD: " .. math.floor(currentSpeed)
-			glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
-		end
+		root.AssemblyLinearVelocity = Vector3.new(newX, currentVel.Y, newZ)
 	else
 		if wasSliding then
+			setSlippery(false)
+			wasSliding = false
+		end
+	end
+end)
+
+local function toggleGlitch()
+	glitchFixEnabled = not glitchFixEnabled
+	if glitchFixEnabled then
+		glitchButton.Text = "EMOTE DESYNC [Z]: ON"
+		glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
+	else
+		glitchButton.Text = "EMOTE DESYNC [Z]: OFF"
+		glitchButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+		setSlippery(false)
+		isDesynced = false
+		wasSliding = false
+	end
+end
+
+comButton.MouseButton1Click:Connect(function()
+	comEnabled = not comEnabled
+	if comEnabled then
+		comButton.Text = "COM: ON"
+		comButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
+		createAxis()
+	else
+		comButton.Text = "COM: OFF"
+		comButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+		cleanupAxis()
+	end
+end)
+
+glitchButton.MouseButton1Click:Connect(toggleGlitch)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if not gameProcessed and input.KeyCode == Enum.KeyCode.Z then
+		toggleGlitch()
+	end
+end)
