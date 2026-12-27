@@ -1,85 +1,53 @@
-local player = game:GetService("Players").LocalPlayer
-local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local RunSvc = game:GetService("RunService")
 
-local character
-local root
-local humanoid
-local animator
+local lp = Players.LocalPlayer
+local hrp, hum, animCtrl
+local showCross, glitchActive = false, false
+local crossFolder, renderLoop, equipEvent, unequipEvent
+local anchorWeight, weldLink
 
-local comEnabled = false
-local macroEnabled = false
-local desyncActive = false
-local anchorCFrame = nil
-
-local macroSpeed = 55 -- сила разгона макросом в прыжке
-
-local axisModel
-local axisConn
-local macroConn
-local toolConn
-
-local defaultAnimNames = {
-	["animation"] = true,
-	["idle"] = true,
-	["walkanim"] = true,
-	["runanim"] = true,
-	["jumpanim"] = true,
-	["fallanim"] = true,
-	["climbanim"] = true,
-	["swim"] = true,
-	["swimidle"] = true,
-	["sit"] = true,
-	["toollungeanim"] = true,
-	["toolnoneanim"] = true,
-	["toolslashanim"] = true,
+local skipAnims = {
+	animation = true, idle = true, walkanim = true, runanim = true,
+	jumpanim = true, fallanim = true, climbanim = true, swim = true,
+	swimidle = true, sit = true
 }
 
--- GUI
-local gui = Instance.new("ScreenGui")
-gui.Name = "ComMacroSgGui"
-gui.ResetOnSpawn = false
-gui.Parent = player:WaitForChild("PlayerGui")
+local screen = Instance.new("ScreenGui")
+screen.Name = "SpencerComUi"
+screen.ResetOnSpawn = false
+screen.Parent = lp:WaitForChild("PlayerGui")
 
-local comButton = Instance.new("TextButton")
-comButton.Size = UDim2.new(0, 125, 0, 40)
-comButton.Position = UDim2.new(0, 10, 0, 10)
-comButton.Text = "COM OFF"
-comButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-comButton.TextColor3 = Color3.new(1, 1, 1)
-comButton.Parent = gui
-
-local sgButton = Instance.new("TextButton")
-sgButton.Size = UDim2.new(0, 125, 0, 40)
-sgButton.Position = UDim2.new(0, 10, 0, 56)
-sgButton.Text = "MACRO SG: OFF"
-sgButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-sgButton.TextColor3 = Color3.new(1, 1, 1)
-sgButton.Parent = gui
-
-local function destroyAxis()
-	if axisConn then
-		axisConn:Disconnect()
-		axisConn = nil
-	end
-	if axisModel then
-		axisModel:Destroy()
-		axisModel = nil
-	end
+local function createBtn(label, yOffset)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0, 125, 0, 38)
+	b.Position = UDim2.new(0, 10, 0, yOffset)
+	b.Text = label
+	b.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Parent = screen
+	return b
 end
 
-local function isPlayingEmote()
-	if not animator then
-		return false
-	end
-	for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-		if track.IsPlaying then
-			local name = string.lower(track.Name)
-			local priority = track.Priority
-			if not defaultAnimNames[name]
-				or priority == Enum.AnimationPriority.Action
-				or priority == Enum.AnimationPriority.Action2
-				or priority == Enum.AnimationPriority.Action3
-				or priority == Enum.AnimationPriority.Action4 then
+local btnCom = createBtn("COM OFF", 10)
+local btnGlitch = createBtn("GLITCH: OFF", 54)
+
+local function clearWeight()
+	if weldLink then weldLink:Destroy() weldLink = nil end
+	if anchorWeight then anchorWeight:Destroy() anchorWeight = nil end
+end
+
+local function clearCross()
+	if renderLoop then renderLoop:Disconnect() renderLoop = nil end
+	if crossFolder then crossFolder:Destroy() crossFolder = nil end
+end
+
+local function checkEmote()
+	if not animCtrl then return false end
+	for _, tr in ipairs(animCtrl:GetPlayingAnimationTracks()) do
+		if tr.IsPlaying then
+			local n = tr.Name:lower()
+			if not skipAnims[n] or tr.Priority.Value >= Enum.AnimationPriority.Action.Value then
 				return true
 			end
 		end
@@ -87,135 +55,103 @@ local function isPlayingEmote()
 	return false
 end
 
-local function updateCharacter(char)
-	character = char
-	root = char:WaitForChild("HumanoidRootPart")
-	humanoid = char:WaitForChild("Humanoid")
-	animator = humanoid:WaitForChild("Animator")
-	desyncActive = false
-	anchorCFrame = nil
+local function shiftCenterOfMass(worldPos)
+	clearWeight()
+	if not hrp or not hrp.Parent then return end
 
-	if toolConn then
-		toolConn:Disconnect()
-		toolConn = nil
-	end
+	local w = Instance.new("Part")
+	w.Name = "ComAnchorPart"
+	w.Size = Vector3.new(1, 1, 1)
+	w.CFrame = CFrame.new(worldPos)
+	w.Transparency = 1
+	w.CanCollide = false
+	w.CanTouch = false
+	w.CanQuery = false
+	w.Massless = false
+	w.CustomPhysicalProperties = PhysicalProperties.new(100, 0, 0, 0, 0)
+	w.Parent = hrp.Parent
 
-	-- Отслеживаем момент, когда во время эмоции достаётся предмет (как табличка GG на скрине)
-	toolConn = char.ChildAdded:Connect(function(child)
-		if child:IsA("Tool") and root and root.Parent then
-			if isPlayingEmote() then
-				desyncActive = true
-				anchorCFrame = CFrame.new(root.AssemblyCenterOfMass) * root.CFrame.Rotation
-			end
+	local link = Instance.new("WeldConstraint")
+	link.Part0 = hrp
+	link.Part1 = w
+	link.Parent = w
+
+	anchorWeight = w
+	weldLink = link
+end
+
+local function onSpawn(char)
+	hrp = char:WaitForChild("HumanoidRootPart")
+	hum = char:WaitForChild("Humanoid")
+	animCtrl = hum:WaitForChild("Animator")
+	clearWeight()
+
+	if equipEvent then equipEvent:Disconnect() end
+	if unequipEvent then unequipEvent:Disconnect() end
+
+	equipEvent = char.ChildAdded:Connect(function(obj)
+		if glitchActive and obj:IsA("Tool") and checkEmote() and hrp then
+			shiftCenterOfMass(hrp.Position)
 		end
 	end)
 
-	-- Сброс фиксации, если убрали предмет
-	char.ChildRemoved:Connect(function(child)
-		if child:IsA("Tool") then
-			desyncActive = false
-			anchorCFrame = nil
+	unequipEvent = char.ChildRemoved:Connect(function(obj)
+		if obj:IsA("Tool") then
+			clearWeight()
 		end
 	end)
 
-	humanoid.Died:Connect(function()
-		comEnabled = false
-		desyncActive = false
-		anchorCFrame = nil
-		comButton.Text = "COM OFF"
-		destroyAxis()
+	hum.Died:Connect(function()
+		showCross = false
+		btnCom.Text = "COM OFF"
+		clearCross()
+		clearWeight()
 	end)
 end
 
-player.CharacterAdded:Connect(updateCharacter)
-if player.Character then
-	updateCharacter(player.Character)
-end
+lp.CharacterAdded:Connect(onSpawn)
+if lp.Character then onSpawn(lp.Character) end
 
--- Оригинальный крестик центра масс
-local function createAxis()
-	destroyAxis()
+local function buildCross()
+	clearCross()
+	crossFolder = Instance.new("Model")
+	crossFolder.Parent = workspace
 
-	axisModel = Instance.new("Model")
-	axisModel.Name = "ComAxisModel"
-	axisModel.Parent = workspace
-
-	local function makePart(size, color)
+	local function bar(sz, col)
 		local p = Instance.new("Part")
-		p.Size = size
-		p.Color = color
+		p.Size = sz
+		p.Color = col
 		p.Material = Enum.Material.Neon
 		p.Anchored = true
 		p.CanCollide = false
-		p.Parent = axisModel
+		p.Parent = crossFolder
 		return p
 	end
 
-	local x = makePart(Vector3.new(3, 0.3, 0.3), Color3.fromRGB(255, 0, 0))
-	local y = makePart(Vector3.new(0.3, 3, 0.3), Color3.fromRGB(0, 255, 0))
-	local z = makePart(Vector3.new(0.3, 0.3, 3), Color3.fromRGB(0, 0, 255))
+	local bx = bar(Vector3.new(3, 0.3, 0.3), Color3.fromRGB(255, 0, 0))
+	local by = bar(Vector3.new(0.3, 3, 0.3), Color3.fromRGB(0, 255, 0))
+	local bz = bar(Vector3.new(0.3, 0.3, 3), Color3.fromRGB(0, 0, 255))
 
-	axisConn = RunService.RenderStepped:Connect(function()
-		if not comEnabled or not root or not root.Parent then
-			return
+	renderLoop = RunSvc.RenderStepped:Connect(function()
+		if not showCross or not hrp or not hrp.Parent then return end
+		if anchorWeight and not checkEmote() then
+			clearWeight()
 		end
-
-		-- Если эмоция закончилась — возвращаем крест к персонажу
-		if desyncActive and not isPlayingEmote() then
-			desyncActive = false
-			anchorCFrame = nil
-		end
-
-		local cf
-		if desyncActive and anchorCFrame then
-			cf = anchorCFrame
-		else
-			local pos = root.AssemblyCenterOfMass
-			local rot = root.CFrame.Rotation
-			cf = CFrame.new(pos) * rot
-		end
-
-		x.CFrame = cf
-		y.CFrame = cf
-		z.CFrame = cf
+		local cf = CFrame.new(hrp.AssemblyCenterOfMass) * hrp.CFrame.Rotation
+		bx.CFrame = cf
+		by.CFrame = cf
+		bz.CFrame = cf
 	end)
 end
 
--- Встроенный макрос разгона, когда поймал тайминг (эмоция + предмет) и прыгаешь
-macroConn = RunService.Heartbeat:Connect(function(dt)
-	if not macroEnabled or not root or not root.Parent or not humanoid then
-		return
-	end
-
-	if desyncActive and isPlayingEmote() then
-		local state = humanoid:GetState()
-		local inAir = (state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall)
-		local moveDir = humanoid.MoveDirection
-
-		if inAir and moveDir.Magnitude > 0 then
-			local vel = root.AssemblyLinearVelocity
-			root.AssemblyLinearVelocity = Vector3.new(
-				moveDir.X * macroSpeed,
-				vel.Y,
-				moveDir.Z * macroSpeed
-			)
-			root.CFrame = root.CFrame + (moveDir * (macroSpeed * 0.35) * dt)
-		end
-	end
+btnCom.MouseButton1Click:Connect(function()
+	showCross = not showCross
+	btnCom.Text = showCross and "ON" or "COM OFF"
+	if showCross then buildCross() else clearCross() end
 end)
 
-comButton.MouseButton1Click:Connect(function()
-	comEnabled = not comEnabled
-	if comEnabled then
-		comButton.Text = "ON"
-		createAxis()
-	else
-		comButton.Text = "COM OFF"
-		destroyAxis()
-	end
-end)
-
-sgButton.MouseButton1Click:Connect(function()
-	macroEnabled = not macroEnabled
-	sgButton.Text = macroEnabled and "MACRO SG: ON" or "MACRO SG: OFF"
+btnGlitch.MouseButton1Click:Connect(function()
+	glitchActive = not glitchActive
+	btnGlitch.Text = glitchActive and "GLITCH: ON" or "GLITCH: OFF"
+	if not glitchActive then clearWeight() end
 end)
