@@ -1,161 +1,196 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local UIS = game:GetService("UserInputService")
+local UserInputService = game:GetService("UserInputService")
 
 local player = Players.LocalPlayer
-local char, root, hum, anim
-local comOn, sgOn = true, true
-local speed, pulse = 24, 0
-local lastLook = Vector3.new(0, 0, -1)
-local stdAnims = {}
-local axis, conn
+local camera = workspace.CurrentCamera
 
+-- Настройки
+local SETTINGS = {
+	BoostPower = 10,
+	Sensitivity = 0.05,
+	MinSwipe = 0.5,
+	AxisLength = 3,
+	AxisThickness = 0.3
+}
+
+-- Состояние
+local comEnabled = false
+local boostEnabled = false
+local character, root, humanoid
+local axisModel = nil
+local renderConn = nil
+local lastTouchPos = nil
+
+-- Создание интерфейса
 local gui = Instance.new("ScreenGui")
-gui.Name = "MM2_V2_Glitch"
+gui.Name = "DebugPhysicsPanel"
 gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
-local function makeBtn(text, y, color)
-	local b = Instance.new("TextButton")
-	b.Size = UDim2.new(0, 210, 0, 36)
-	b.Position = UDim2.new(0, 10, 0, y)
-	b.Text = text
-	b.BackgroundColor3 = color
-	b.TextColor3 = Color3.new(1, 1, 1)
-	b.Font = Enum.Font.SourceSansBold
-	b.TextSize = 15
-	b.Draggable = true
-	b.Active = true
-	b.Parent = gui
-	return b
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 160, 0, 110)
+mainFrame.Position = UDim2.new(0, 15, 0, 15)
+mainFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 32)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = mainFrame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 26)
+title.BackgroundTransparency = 1
+title.Text = "Physics Debug"
+title.TextColor3 = Color3.fromRGB(200, 200, 210)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.Parent = mainFrame
+
+local function createToggleButton(text, posY)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -16, 0, 34)
+	btn.Position = UDim2.new(0, 8, 0, posY)
+	btn.Text = text
+	btn.BackgroundColor3 = Color3.fromRGB(50, 50, 58)
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Font = Enum.Font.GothamSemibold
+	btn.TextSize = 13
+	btn.Parent = mainFrame
+
+	local btnCorner = Instance.new("UICorner")
+	btnCorner.CornerRadius = UDim.new(0, 6)
+	btnCorner.Parent = btn
+
+	return btn
 end
 
-local comBtn = makeBtn("COM: ON", 10, Color3.fromRGB(30, 110, 50))
-local sgBtn = makeBtn("V2 GLITCH [Z]: ON | 24", 52, Color3.fromRGB(30, 110, 50))
+local comButton = createToggleButton("COM: OFF", 30)
+local boostButton = createToggleButton("Boost: OFF", 70)
 
-local function clearAxis()
-	if conn then conn:Disconnect() conn = nil end
-	if axis then axis:Destroy() axis = nil end
-end
-
-local function makeAxis()
-	clearAxis()
-	axis = Instance.new("Model", workspace)
-	local function p(sz, col)
-		local part = Instance.new("Part", axis)
-		part.Size, part.Color = sz, col
-		part.Material = Enum.Material.Neon
-		part.Anchored, part.CanCollide = true, false
-		return part
+-- Логика визуализатора центра масс (COM)
+local function destroyAxis()
+	if renderConn then
+		renderConn:Disconnect()
+		renderConn = nil
 	end
-	local x = p(Vector3.new(3, 0.3, 0.3), Color3.new(1, 0, 0))
-	local y = p(Vector3.new(0.3, 3, 0.3), Color3.new(0, 1, 0))
-	local z = p(Vector3.new(0.3, 0.3, 3), Color3.new(0, 0, 1))
-	conn = RunService.RenderStepped:Connect(function()
-		if comOn and root and root.Parent then
-			local cf = CFrame.new(root.AssemblyCenterOfMass) * (root.CFrame - root.Position)
-			x.CFrame, y.CFrame, z.CFrame = cf, cf, cf
+	if axisModel then
+		axisModel:Destroy()
+		axisModel = nil
+	end
+end
+
+local function createAxis()
+	destroyAxis()
+	axisModel = Instance.new("Model")
+	axisModel.Name = "CenterOfMassAxis"
+	axisModel.Parent = workspace
+
+	local function makePart(size, color)
+		local p = Instance.new("Part")
+		p.Size = size
+		p.Color = color
+		p.Material = Enum.Material.Neon
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.Parent = axisModel
+		return p
+	end
+
+	local len, thick = SETTINGS.AxisLength, SETTINGS.AxisThickness
+	local x = makePart(Vector3.new(len, thick, thick), Color3.fromRGB(255, 60, 60))
+	local y = makePart(Vector3.new(thick, len, thick), Color3.fromRGB(60, 255, 60))
+	local z = makePart(Vector3.new(thick, thick, len), Color3.fromRGB(60, 120, 255))
+
+	renderConn = RunService.RenderStepped:Connect(function()
+		if comEnabled and root and root.Parent then
+			local pos = root.AssemblyCenterOfMass
+			local cf = CFrame.new(pos) * root.CFrame.Rotation
+			x.CFrame = cf
+			y.CFrame = cf
+			z.CFrame = cf
 		end
 	end)
 end
 
-local function onChar(c)
-	char = c
-	root = c:WaitForChild("HumanoidRootPart")
-	hum = c:WaitForChild("Humanoid")
-	anim = hum:WaitForChild("Animator")
-	table.clear(stdAnims)
-	speed = 24
-	task.wait(0.2)
-	local an = c:FindFirstChild("Animate")
-	if an then
-		for _, ch in ipairs(an:GetDescendants()) do
-			if ch:IsA("Animation") and ch.AnimationId ~= "" then stdAnims[ch.AnimationId] = true end
-		end
-	end
-	if workspace.CurrentCamera then lastLook = workspace.CurrentCamera.CFrame.LookVector end
-	if comOn then makeAxis() end
-	hum.Died:Connect(function() speed = 24 clearAxis() end)
+-- Отслеживание персонажа
+local function onCharacterAdded(char)
+	character = char
+	root = char:WaitForChild("HumanoidRootPart")
+	humanoid = char:WaitForChild("Humanoid")
+
+	humanoid.Died:Connect(function()
+		comEnabled = false
+		comButton.Text = "COM: OFF"
+		comButton.BackgroundColor3 = Color3.fromRGB(50, 50, 58)
+		destroyAxis()
+	end)
 end
 
-player.CharacterAdded:Connect(onChar)
-if player.Character then onChar(player.Character) end
-
-local function getEmote()
-	if not anim then return nil end
-	for _, t in ipairs(anim:GetPlayingAnimationTracks()) do
-		if t.IsPlaying and t.Animation and t.Animation.AnimationId ~= "" and not stdAnims[t.Animation.AnimationId] then
-			local n = t.Name:lower()
-			if not n:find("tool") and not n:find("knife") and not n:find("gun") then return t end
-		end
-	end
-	return nil
+player.CharacterAdded:Connect(onCharacterAdded)
+if player.Character then
+	onCharacterAdded(player.Character)
 end
 
-local function toggleSG()
-	sgOn = not sgOn
-	sgBtn.Text = sgOn and ("V2 GLITCH [Z]: ON | " .. math.floor(speed)) or "V2 GLITCH [Z]: OFF"
-	sgBtn.BackgroundColor3 = sgOn and Color3.fromRGB(30, 110, 50) or Color3.fromRGB(40, 40, 40)
-	if not sgOn then speed = 24 end
-end
-
-UIS.InputBegan:Connect(function(i, gp)
-	if gp then return end
-	if i.KeyCode == Enum.KeyCode.Z then toggleSG() return end
-	pulse = math.min(pulse + 2, 8)
-end)
-
-UIS.InputChanged:Connect(function(i, gp)
-	if not gp and i.UserInputType == Enum.UserInputType.MouseWheel then pulse = math.min(pulse + 2.5, 8) end
-end)
-
-RunService.Heartbeat:Connect(function()
-	if not (root and root.Parent and hum and hum.Health > 0) then return end
-
-	local em = sgOn and getEmote() or nil
-	local inAir = (hum.FloorMaterial == Enum.Material.Air)
-
-	local cam = workspace.CurrentCamera
-	local look = cam and cam.CFrame.LookVector or root.CFrame.LookVector
-	local ang = math.acos(math.clamp(lastLook:Dot(look), -1, 1))
-	lastLook = look
-
-	-- В V2 импульс срабатывает при активной эмоции В ВОЗДУХЕ (во время прыжка / бхопа)
-	if sgOn and em and inAir then
-		if ang > 0.08 or pulse > 0 then
-			speed = math.min(speed + 2.8, 150)
-			pulse = math.max(pulse - 0.6, 0)
-		else
-			speed = speed < 76 and math.min(speed + 1.2, 76) or math.max(76, speed * 0.96)
-		end
-
-		local md = hum.MoveDirection
-		local vel = root.AssemblyLinearVelocity
-		if md.Magnitude > 0 then
-			local d = Vector3.new(md.X, 0, md.Z).Unit
-			root.AssemblyLinearVelocity = Vector3.new(d.X * speed, vel.Y, d.Z * speed)
-		else
-			local d = Vector3.new(look.X, 0, look.Z).Unit
-			root.AssemblyLinearVelocity = Vector3.new(d.X * speed, vel.Y, d.Z * speed)
-		end
-
-		sgBtn.Text = (speed > 77 and "V2 UNLOCKED: " or "V2 GLITCH [Z]: ") .. math.floor(speed)
-		sgBtn.BackgroundColor3 = speed > 77 and Color3.fromRGB(160, 50, 30) or Color3.fromRGB(30, 110, 50)
-	elseif not inAir then
-		-- На земле обороты плавно затухают, позволяя сохранить скорость при быстром повторном прыжке (Bhop)
-		speed = math.max(24, speed * 0.94)
-		if sgOn then
-			sgBtn.Text = "V2 GLITCH [Z]: ON | " .. math.floor(speed)
-			sgBtn.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
-		end
+-- Обработчики кнопок
+comButton.MouseButton1Click:Connect(function()
+	comEnabled = not comEnabled
+	if comEnabled then
+		comButton.Text = "COM: ON"
+		comButton.BackgroundColor3 = Color3.fromRGB(45, 140, 75)
+		createAxis()
+	else
+		comButton.Text = "COM: OFF"
+		comButton.BackgroundColor3 = Color3.fromRGB(50, 50, 58)
+		destroyAxis()
 	end
 end)
 
-comBtn.MouseButton1Click:Connect(function()
-	comOn = not comOn
-	comBtn.Text = comOn and "COM: ON" or "COM: OFF"
-	comBtn.BackgroundColor3 = comOn and Color3.fromRGB(30, 110, 50) or Color3.fromRGB(40, 40, 40)
-	if comOn then makeAxis() else clearAxis() end
+boostButton.MouseButton1Click:Connect(function()
+	boostEnabled = not boostEnabled
+	if boostEnabled then
+		boostButton.Text = "Boost: ON"
+		boostButton.BackgroundColor3 = Color3.fromRGB(45, 110, 180)
+	else
+		boostButton.Text = "Boost: OFF"
+		boostButton.BackgroundColor3 = Color3.fromRGB(50, 50, 58)
+		lastTouchPos = nil
+	end
 end)
 
-sgBtn.MouseButton1Click:Connect(toggleSG)
+-- Логика плавного импульса при свайпе (из вашего второго фрагмента)
+UserInputService.TouchMoved:Connect(function(input, gameProcessed)
+	if gameProcessed or not boostEnabled or not root or not humanoid then
+		return
+	end
+
+	if not lastTouchPos then
+		lastTouchPos = input.Position
+		return
+	end
+
+	local deltaX = input.Position.X - lastTouchPos.X
+	lastTouchPos = input.Position
+
+	if math.abs(deltaX) < SETTINGS.MinSwipe then
+		return
+	end
+
+	if humanoid.MoveDirection.Magnitude < 0.1 then
+		return
+	end
+
+	local rightVec = camera.CFrame.RightVector
+	local flatDir = Vector3.new(rightVec.X, 0, rightVec.Z).Unit
+	local impulse = -flatDir * deltaX * SETTINGS.Sensitivity * SETTINGS.BoostPower
+
+	root.AssemblyLinearVelocity = root.AssemblyLinearVelocity + impulse
+end)
+
+UserInputService.TouchEnded:Connect(function()
+	lastTouchPos = nil
+end)
