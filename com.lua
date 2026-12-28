@@ -1,295 +1,161 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
+local UIS = game:GetService("UserInputService")
 
 local player = Players.LocalPlayer
-local character, root, humanoid, animator
-local comEnabled = true
-local glitchFixEnabled = true
+local char, root, hum, anim
+local comOn, sgOn = true, true
+local speed, pulse = 24, 0
+local lastLook = Vector3.new(0, 0, -1)
+local stdAnims = {}
+local axis, conn
 
--- Настройки
-local GLITCH_SPEED = 33        -- Скорость скольжения
-local ACCEL_RATE = 0.4         -- Плавность разгона (0.1 - медленно, 0.9 - быстро)
-local CROSS_FORWARD_OFFSET = 6 -- Смещение визуальной оси вперед
-local EMOTE_HALF_POINT = 0.45  -- Точка активации десинка (45% анимации)
-
-local axisModel, renderConn
-local originalFriction = {}
-local standardAnimIds = {}
-local isDesynced = false
-local wasSliding = false
-
--- Интерфейс
 local gui = Instance.new("ScreenGui")
-gui.Name = "MM2_V3_EmoteDesync_Fixed"
+gui.Name = "MM2_V2_Glitch"
 gui.ResetOnSpawn = false
--- Безопасное получение родительского объекта для GUI
-local function getSafeParent()
-	if gethui then return gethui() end
-	if game:GetService("CoreGui"):FindFirstChild("RobloxGui") then
-		return game:GetService("CoreGui")
-	end
-	return player:WaitForChild("PlayerGui")
-end
-gui.Parent = getSafeParent()
+gui.Parent = player:WaitForChild("PlayerGui")
 
-local function createButton(text, pos, color)
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(0, 175, 0, 36)
-	btn.Position = pos
-	btn.Text = text
-	btn.BackgroundColor3 = color
-	btn.TextColor3 = Color3.new(1, 1, 1)
-	btn.Font = Enum.Font.SourceSansBold
-	btn.TextSize = 15
-	btn.Draggable = true
-	btn.Active = true
-	btn.Parent = gui
-	return btn
+local function makeBtn(text, y, color)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0, 210, 0, 36)
+	b.Position = UDim2.new(0, 10, 0, y)
+	b.Text = text
+	b.BackgroundColor3 = color
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Font = Enum.Font.SourceSansBold
+	b.TextSize = 15
+	b.Draggable = true
+	b.Active = true
+	b.Parent = gui
+	return b
 end
 
-local comButton = createButton("COM: ON", UDim2.new(0, 10, 0, 10), Color3.fromRGB(30, 110, 50))
-local glitchButton = createButton("EMOTE DESYNC [Z]: ON", UDim2.new(0, 10, 0, 52), Color3.fromRGB(30, 110, 50))
+local comBtn = makeBtn("COM: ON", 10, Color3.fromRGB(30, 110, 50))
+local sgBtn = makeBtn("V2 GLITCH [Z]: ON | 24", 52, Color3.fromRGB(30, 110, 50))
 
-local function cleanupAxis()
-	if renderConn then
-		renderConn:Disconnect()
-		renderConn = nil
-	end
-	if axisModel then
-		axisModel:Destroy()
-		axisModel = nil
-	end
+local function clearAxis()
+	if conn then conn:Disconnect() conn = nil end
+	if axis then axis:Destroy() axis = nil end
 end
 
--- Кэш стандартных анимаций
-local function cacheStandardAnimations(char)
-	table.clear(standardAnimIds)
-	local animateScript = char:FindFirstChild("Animate")
-	if not animateScript then return end
+local function makeAxis()
+	clearAxis()
+	axis = Instance.new("Model", workspace)
+	local function p(sz, col)
+		local part = Instance.new("Part", axis)
+		part.Size, part.Color = sz, col
+		part.Material = Enum.Material.Neon
+		part.Anchored, part.CanCollide = true, false
+		return part
+	end
+	local x = p(Vector3.new(3, 0.3, 0.3), Color3.new(1, 0, 0))
+	local y = p(Vector3.new(0.3, 3, 0.3), Color3.new(0, 1, 0))
+	local z = p(Vector3.new(0.3, 0.3, 3), Color3.new(0, 0, 1))
+	conn = RunService.RenderStepped:Connect(function()
+		if comOn and root and root.Parent then
+			local cf = CFrame.new(root.AssemblyCenterOfMass) * (root.CFrame - root.Position)
+			x.CFrame, y.CFrame, z.CFrame = cf, cf, cf
+		end
+	end)
+end
 
-	for _, child in ipairs(animateScript:GetDescendants()) do
-		if child:IsA("Animation") and child.AnimationId ~= "" then
-			standardAnimIds[child.AnimationId] = true
+local function onChar(c)
+	char = c
+	root = c:WaitForChild("HumanoidRootPart")
+	hum = c:WaitForChild("Humanoid")
+	anim = hum:WaitForChild("Animator")
+	table.clear(stdAnims)
+	speed = 24
+	task.wait(0.2)
+	local an = c:FindFirstChild("Animate")
+	if an then
+		for _, ch in ipairs(an:GetDescendants()) do
+			if ch:IsA("Animation") and ch.AnimationId ~= "" then stdAnims[ch.AnimationId] = true end
 		end
 	end
+	if workspace.CurrentCamera then lastLook = workspace.CurrentCamera.CFrame.LookVector end
+	if comOn then makeAxis() end
+	hum.Died:Connect(function() speed = 24 clearAxis() end)
 end
 
--- Поиск активной нестандартной анимации (эмоции)
-local function getActiveBoughtEmoteTrack()
-	if not animator then return nil end
-	
-	for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-		if track.IsPlaying and track.Animation then
-			local animId = track.Animation.AnimationId
-			-- Пропускаем пустые ID и стандартные анимации
-			if animId ~= "" and not standardAnimIds[animId] then
-				local nameLower = track.Name:lower()
-				-- Исключаем анимации оружия
-				if not nameLower:find("tool") and not nameLower:find("knife") and not nameLower:find("gun") then
-					return track
-				end
-			end
+player.CharacterAdded:Connect(onChar)
+if player.Character then onChar(player.Character) end
+
+local function getEmote()
+	if not anim then return nil end
+	for _, t in ipairs(anim:GetPlayingAnimationTracks()) do
+		if t.IsPlaying and t.Animation and t.Animation.AnimationId ~= "" and not stdAnims[t.Animation.AnimationId] then
+			local n = t.Name:lower()
+			if not n:find("tool") and not n:find("knife") and not n:find("gun") then return t end
 		end
 	end
 	return nil
 end
 
-local function hasEquippedTool()
-	if not character then return false end
-	-- Проверяем только непосредственных детей персонажа
-	for _, item in ipairs(character:GetChildren()) do
-		if item:IsA("Tool") then
-			return true
-		end
-	end
-	return false
+local function toggleSG()
+	sgOn = not sgOn
+	sgBtn.Text = sgOn and ("V2 GLITCH [Z]: ON | " .. math.floor(speed)) or "V2 GLITCH [Z]: OFF"
+	sgBtn.BackgroundColor3 = sgOn and Color3.fromRGB(30, 110, 50) or Color3.fromRGB(40, 40, 40)
+	if not sgOn then speed = 24 end
 end
 
-local function setSlippery(state)
-	if not character then return end
-	
-	for _, part in ipairs(character:GetDescendants()) do
-		if part:IsA("BasePart") then
-			if state then
-				-- Сохраняем оригинальные свойства только если их еще нет
-				if not originalFriction[part] then
-					originalFriction[part] = part.CustomPhysicalProperties
-				end
-				-- Устанавливаем скользкие свойства
-				part.CustomPhysicalProperties = PhysicalProperties.new(0.7, 0, 0, 100, 100)
-			else
-				-- Восстанавливаем оригинал
-				if originalFriction[part] then
-					part.CustomPhysicalProperties = originalFriction[part]
-				end
-			end
-		end
-	end
-	
-	if not state then
-		table.clear(originalFriction)
-	end
-end
+UIS.InputBegan:Connect(function(i, gp)
+	if gp then return end
+	if i.KeyCode == Enum.KeyCode.Z then toggleSG() return end
+	pulse = math.min(pulse + 2, 8)
+end)
 
-local function createAxis()
-	cleanupAxis()
-	if not comEnabled then return end
-	
-	axisModel = Instance.new("Model")
-	axisModel.Name = "DebugAxis"
-	axisModel.Parent = workspace
+UIS.InputChanged:Connect(function(i, gp)
+	if not gp and i.UserInputType == Enum.UserInputType.MouseWheel then pulse = math.min(pulse + 2.5, 8) end
+end)
 
-	local function makePart(size, color)
-		local p = Instance.new("Part")
-		p.Size = size
-		p.Color = color
-		p.Material = Enum.Material.Neon
-		p.Anchored = true
-		p.CanCollide = false
-		p.Transparency = 0.3 -- Сделаем полупрозрачным для удобства
-		p.Parent = axisModel
-		return p
-	end
-
-	local x = makePart(Vector3.new(3, 0.3, 0.3), Color3.fromRGB(255, 0, 0))
-	local y = makePart(Vector3.new(0.3, 3, 0.3), Color3.fromRGB(0, 255, 0))
-	local z = makePart(Vector3.new(0.3, 0.3, 3), Color3.fromRGB(0, 0, 255))
-
-	renderConn = RunService.RenderStepped:Connect(function()
-		if comEnabled and root and root.Parent then
-			local pos = root.AssemblyCenterOfMass
-			local rot = root.CFrame - root.Position
-			local cf = CFrame.new(pos) * rot
-
-			if isDesynced then
-				cf = cf * CFrame.new(0, 0, -CROSS_FORWARD_OFFSET)
-			end
-
-			x.CFrame = cf
-			y.CFrame = cf
-			z.CFrame = cf
-		end
-	end)
-end
-
-local function updateCharacter(char)
-	character = char
-	root = char:WaitForChild("HumanoidRootPart", 5)
-	humanoid = char:WaitForChild("Humanoid", 5)
-	
-	if not root or not humanoid then return end -- Защита от ошибок
-	
-	animator = humanoid:FindFirstChildOfClass("Animator") or Instance.new("Animator", humanoid)
-	
-	table.clear(originalFriction)
-	isDesynced = false
-	wasSliding = false
-
-	task.defer(function()
-		cacheStandardAnimations(char)
-	end)
-
-	if comEnabled then
-		createAxis()
-	end
-
-	-- Очистка при смерти
-	local diedConn
-	diedConn = humanoid.Died:Connect(function()
-		isDesynced = false
-		setSlippery(false)
-		wasSliding = false
-		cleanupAxis()
-		diedConn:Disconnect()
-	end)
-end
-
-player.CharacterAdded:Connect(updateCharacter)
-if player.Character then
-	updateCharacter(player.Character)
-end
-
--- Основной цикл физики и логики десинка
 RunService.Heartbeat:Connect(function()
-	-- Быстрая проверка условий выхода
-	if not glitchFixEnabled then return end
-	if not (root and root.Parent and humanoid and humanoid.Health > 0) then return end
+	if not (root and root.Parent and hum and hum.Health > 0) then return end
 
-	local emoteTrack = getActiveBoughtEmoteTrack()
-	local equipped = hasEquippedTool()
+	local em = sgOn and getEmote() or nil
+	local inAir = (hum.FloorMaterial == Enum.Material.Air)
 
-	-- Логика включения/выключения десинка
-	if emoteTrack and equipped then
-		local len = emoteTrack.Length
-		local progress = (len > 0) and (emoteTrack.TimePosition / len) or 0.5
+	local cam = workspace.CurrentCamera
+	local look = cam and cam.CFrame.LookVector or root.CFrame.LookVector
+	local ang = math.acos(math.clamp(lastLook:Dot(look), -1, 1))
+	lastLook = look
 
-		if progress >= EMOTE_HALF_POINT then
-			isDesynced = true
-		end
-	elseif not equipped then
-		isDesynced = false
-	end
-
-	-- Применение физики скольжения
-	local shouldSlide = (emoteTrack or isDesynced) and humanoid.MoveDirection.Magnitude > 0
-
-	if shouldSlide then
-		if not wasSliding then
-			setSlippery(true)
-			wasSliding = true
+	-- В V2 импульс срабатывает при активной эмоции В ВОЗДУХЕ (во время прыжка / бхопа)
+	if sgOn and em and inAir then
+		if ang > 0.08 or pulse > 0 then
+			speed = math.min(speed + 2.8, 150)
+			pulse = math.max(pulse - 0.6, 0)
+		else
+			speed = speed < 76 and math.min(speed + 1.2, 76) or math.max(76, speed * 0.96)
 		end
 
-		local currentVel = root.AssemblyLinearVelocity
-		local targetDir = humanoid.MoveDirection.Unit
-		local targetHorizontal = targetDir * GLITCH_SPEED
+		local md = hum.MoveDirection
+		local vel = root.AssemblyLinearVelocity
+		if md.Magnitude > 0 then
+			local d = Vector3.new(md.X, 0, md.Z).Unit
+			root.AssemblyLinearVelocity = Vector3.new(d.X * speed, vel.Y, d.Z * speed)
+		else
+			local d = Vector3.new(look.X, 0, look.Z).Unit
+			root.AssemblyLinearVelocity = Vector3.new(d.X * speed, vel.Y, d.Z * speed)
+		end
 
-		-- Плавное изменение скорости (Lerp)
-		local newX = currentVel.X + (targetHorizontal.X - currentVel.X) * ACCEL_RATE
-		local newZ = currentVel.Z + (targetHorizontal.Z - currentVel.Z) * ACCEL_RATE
-		
-		-- Сохраняем Y-скорость (гравитация/прыжки)
-		root.AssemblyLinearVelocity = Vector3.new(newX, currentVel.Y, newZ)
-	else
-		if wasSliding then
-			setSlippery(false)
-			wasSliding = false
+		sgBtn.Text = (speed > 77 and "V2 UNLOCKED: " or "V2 GLITCH [Z]: ") .. math.floor(speed)
+		sgBtn.BackgroundColor3 = speed > 77 and Color3.fromRGB(160, 50, 30) or Color3.fromRGB(30, 110, 50)
+	elseif not inAir then
+		-- На земле обороты плавно затухают, позволяя сохранить скорость при быстром повторном прыжке (Bhop)
+		speed = math.max(24, speed * 0.94)
+		if sgOn then
+			sgBtn.Text = "V2 GLITCH [Z]: ON | " .. math.floor(speed)
+			sgBtn.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
 		end
 	end
 end)
 
-local function toggleGlitch()
-	glitchFixEnabled = not glitchFixEnabled
-	if glitchFixEnabled then
-		glitchButton.Text = "EMOTE DESYNC [Z]: ON"
-		glitchButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
-	else
-		glitchButton.Text = "EMOTE DESYNC [Z]: OFF"
-		glitchButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-		-- Сброс состояний при выключении
-		setSlippery(false)
-		isDesynced = false
-		wasSliding = false
-	end
-end
-
-comButton.MouseButton1Click:Connect(function()
-	comEnabled = not comEnabled
-	if comEnabled then
-		comButton.Text = "COM: ON"
-		comButton.BackgroundColor3 = Color3.fromRGB(30, 110, 50)
-		createAxis()
-	else
-		comButton.Text = "COM: OFF"
-		comButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-		cleanupAxis()
-	end
+comBtn.MouseButton1Click:Connect(function()
+	comOn = not comOn
+	comBtn.Text = comOn and "COM: ON" or "COM: OFF"
+	comBtn.BackgroundColor3 = comOn and Color3.fromRGB(30, 110, 50) or Color3.fromRGB(40, 40, 40)
+	if comOn then makeAxis() else clearAxis() end
 end)
 
-glitchButton.MouseButton1Click:Connect(toggleGlitch)
-
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if not gameProcessed and input.KeyCode == Enum.KeyCode.Z then
-		toggleGlitch()
-	end
-end)
+sgBtn.MouseButton1Click:Connect(toggleSG)
