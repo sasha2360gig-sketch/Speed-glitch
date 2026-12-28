@@ -1,196 +1,224 @@
+--============================================================
+-- SPEED GLITCH V2 (МАКРОС + ДЕСИНК)
+--============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
 
-local player = Players.LocalPlayer
-local camera = workspace.CurrentCamera
-
--- Настройки
-local SETTINGS = {
-	BoostPower = 10,
-	Sensitivity = 0.05,
-	MinSwipe = 0.5,
-	AxisLength = 3,
-	AxisThickness = 0.3
+-- НАСТРОЙКИ
+local CONFIG = {
+    BASE_SPEED = 120,
+    WALKSPEED = 60,
+    BOOST_PER_ANIM = 10,
+    MAX_SPEED = 500,
+    DECAY_DELAY = 0.2,
+    DECAY_RATE = 50,
+    TOGGLE_KEY = Enum.KeyCode.F,
+    ANIM_LOOP = true,  -- Макрос повторяет анимацию
 }
 
--- Состояние
-local comEnabled = false
-local boostEnabled = false
-local character, root, humanoid
-local axisModel = nil
-local renderConn = nil
-local lastTouchPos = nil
+-- СОСТОЯНИЕ
+local char, root, humanoid, animator
+local enabled = false
+local active = false
+local speed = 0
+local lastBoost = 0
+local velocity = nil
+local currentTrack = nil
 
--- Создание интерфейса
+-- GUI
 local gui = Instance.new("ScreenGui")
-gui.Name = "DebugPhysicsPanel"
+gui.Name = "SpeedGlitchV2"
 gui.ResetOnSpawn = false
-gui.Parent = player:WaitForChild("PlayerGui")
+gui.IgnoreGuiInset = true
+gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
-local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 160, 0, 110)
-mainFrame.Position = UDim2.new(0, 15, 0, 15)
-mainFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 32)
-mainFrame.BorderSizePixel = 0
-mainFrame.Active = true
-mainFrame.Draggable = true
-mainFrame.Parent = gui
+local button = Instance.new("TextButton")
+button.Size = UDim2.fromOffset(150, 30)
+button.Position = UDim2.fromOffset(10, 10)
+button.Text = "GLITCH OFF"
+button.TextSize = 14
+button.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+button.Parent = gui
 
-local corner = Instance.new("UICorner")
-corner.CornerRadius = UDim.new(0, 8)
-corner.Parent = mainFrame
+local status = Instance.new("TextLabel")
+status.Size = UDim2.fromOffset(150, 20)
+status.Position = UDim2.fromOffset(10, 40)
+status.BackgroundTransparency = 1
+status.TextColor3 = Color3.fromRGB(255, 255, 255)
+status.Text = "speed: 0"
+status.Parent = gui
 
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, 0, 0, 26)
-title.BackgroundTransparency = 1
-title.Text = "Physics Debug"
-title.TextColor3 = Color3.fromRGB(200, 200, 210)
-title.Font = Enum.Font.GothamBold
-title.TextSize = 13
-title.Parent = mainFrame
-
-local function createToggleButton(text, posY)
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, -16, 0, 34)
-	btn.Position = UDim2.new(0, 8, 0, posY)
-	btn.Text = text
-	btn.BackgroundColor3 = Color3.fromRGB(50, 50, 58)
-	btn.TextColor3 = Color3.new(1, 1, 1)
-	btn.Font = Enum.Font.GothamSemibold
-	btn.TextSize = 13
-	btn.Parent = mainFrame
-
-	local btnCorner = Instance.new("UICorner")
-	btnCorner.CornerRadius = UDim.new(0, 6)
-	btnCorner.Parent = btn
-
-	return btn
+-- ПРОВЕРКА ЧТО ПРЕДМЕТ ДОСТАТ
+local function hasToolEquipped()
+    if not char then return false end
+    for _, child in ipairs(char:GetChildren()) do
+        if child:IsA("Tool") then return true end
+    end
+    return false
 end
 
-local comButton = createToggleButton("COM: OFF", 30)
-local boostButton = createToggleButton("Boost: OFF", 70)
-
--- Логика визуализатора центра масс (COM)
-local function destroyAxis()
-	if renderConn then
-		renderConn:Disconnect()
-		renderConn = nil
-	end
-	if axisModel then
-		axisModel:Destroy()
-		axisModel = nil
-	end
+-- НАЙТИ MOONWALK АНИМАЦИЮ
+local function findMoonwalkAnimation()
+    if not char then return nil end
+    
+    -- Ищем в Animate
+    local animate = char:FindFirstChild("Animate")
+    if animate then
+        for _, child in ipairs(animate:GetDescendants()) do
+            if child:IsA("Animation") and string.find(string.lower(child.Name), "moonwalk") then
+                return child
+            end
+        end
+    end
+    
+    -- Ищем в других местах
+    for _, child in ipairs(char:GetDescendants()) do
+        if child:IsA("Animation") and string.find(string.lower(child.Name), "moonwalk") then
+            return child
+        end
+    end
+    
+    return nil
 end
 
-local function createAxis()
-	destroyAxis()
-	axisModel = Instance.new("Model")
-	axisModel.Name = "CenterOfMassAxis"
-	axisModel.Parent = workspace
-
-	local function makePart(size, color)
-		local p = Instance.new("Part")
-		p.Size = size
-		p.Color = color
-		p.Material = Enum.Material.Neon
-		p.Anchored = true
-		p.CanCollide = false
-		p.CanQuery = false
-		p.Parent = axisModel
-		return p
-	end
-
-	local len, thick = SETTINGS.AxisLength, SETTINGS.AxisThickness
-	local x = makePart(Vector3.new(len, thick, thick), Color3.fromRGB(255, 60, 60))
-	local y = makePart(Vector3.new(thick, len, thick), Color3.fromRGB(60, 255, 60))
-	local z = makePart(Vector3.new(thick, thick, len), Color3.fromRGB(60, 120, 255))
-
-	renderConn = RunService.RenderStepped:Connect(function()
-		if comEnabled and root and root.Parent then
-			local pos = root.AssemblyCenterOfMass
-			local cf = CFrame.new(pos) * root.CFrame.Rotation
-			x.CFrame = cf
-			y.CFrame = cf
-			z.CFrame = cf
-		end
-	end)
+-- МАКРОС: АВТОМАТИЧЕСКИ ИГРАТЬ MOONWALK
+local function playMoonwalk()
+    if not animator then return end
+    
+    local anim = findMoonwalkAnimation()
+    if not anim then
+        print("[SpeedGlitch] Moonwalk анимация не найдена!")
+        return
+    end
+    
+    -- Останавливаем прошлую
+    if currentTrack then
+        currentTrack:Stop()
+    end
+    
+    -- Играем заново
+    currentTrack = animator:LoadAnimation(anim)
+    currentTrack.Looped = CONFIG.ANIM_LOOP
+    currentTrack:Play()
+    
+    -- Добавляем скорость (макрос)
+    if active then
+        speed = math.min(speed + CONFIG.BOOST_PER_ANIM, CONFIG.MAX_SPEED)
+        lastBoost = os.clock()
+        status.Text = "speed: " .. tostring(math.floor(speed))
+    end
 end
 
--- Отслеживание персонажа
-local function onCharacterAdded(char)
-	character = char
-	root = char:WaitForChild("HumanoidRootPart")
-	humanoid = char:WaitForChild("Humanoid")
-
-	humanoid.Died:Connect(function()
-		comEnabled = false
-		comButton.Text = "COM: OFF"
-		comButton.BackgroundColor3 = Color3.fromRGB(50, 50, 58)
-		destroyAxis()
-	end)
+-- СТОП
+local function stopGlitch()
+    if not active then return end
+    active = false
+    speed = 0
+    
+    if currentTrack then
+        currentTrack:Stop()
+        currentTrack = nil
+    end
+    
+    if velocity then
+        velocity:Destroy()
+        velocity = nil
+    end
+    
+    if humanoid then
+        humanoid.PlatformStand = false
+        humanoid.WalkSpeed = 16
+    end
+    
+    status.Text = "speed: 0"
 end
 
-player.CharacterAdded:Connect(onCharacterAdded)
-if player.Character then
-	onCharacterAdded(player.Character)
+-- СТАРТ
+local function startGlitch()
+    if active or not root or not humanoid then return end
+    if humanoid.Health <= 0 then return end
+    
+    -- Проверяем что предмет достат (десинк)
+    if not hasToolEquipped() then
+        print("[SpeedGlitch] Сначала достань предмет!")
+        return
+    end
+    
+    active = true
+    speed = CONFIG.BASE_SPEED
+    lastBoost = os.clock()
+    
+    humanoid.WalkSpeed = CONFIG.WALKSPEED
+    humanoid.PlatformStand = true
+    
+    velocity = Instance.new("BodyVelocity")
+    velocity.MaxForce = Vector3.new(9e9, 0, 9e9)
+    velocity.P = 10000
+    velocity.Velocity = root.CFrame.LookVector * speed
+    velocity.Parent = root
+    
+    -- Запускаем макрос
+    playMoonwalk()
+    
+    status.Text = "speed: " .. tostring(math.floor(speed))
 end
 
--- Обработчики кнопок
-comButton.MouseButton1Click:Connect(function()
-	comEnabled = not comEnabled
-	if comEnabled then
-		comButton.Text = "COM: ON"
-		comButton.BackgroundColor3 = Color3.fromRGB(45, 140, 75)
-		createAxis()
-	else
-		comButton.Text = "COM: OFF"
-		comButton.BackgroundColor3 = Color3.fromRGB(50, 50, 58)
-		destroyAxis()
-	end
+-- ПРИВЯЗКА К ПЕРСОНАЖУ
+local function bindCharacter(newChar)
+    char = newChar
+    root = newChar:WaitForChild("HumanoidRootPart")
+    humanoid = newChar:WaitForChild("Humanoid")
+    animator = humanoid:FindFirstChildOfClass("Animator") or humanoid:WaitForChild("Animator")
+    
+    humanoid.Died:Connect(function()
+        stopGlitch()
+        enabled = false
+        button.Text = "GLITCH OFF"
+    end)
+end
+
+LocalPlayer.CharacterAdded:Connect(bindCharacter)
+if LocalPlayer.Character then
+    coroutine.wrap(bindCharacter)(LocalPlayer.Character)
+end
+
+-- ЦИКЛ ОБНОВЛЕНИЯ
+RunService.RenderStepped:Connect(function(dt)
+    if active and root and root.Parent then
+        -- Обновляем скорость
+        if velocity then
+            velocity.Velocity = root.CFrame.LookVector * speed
+        end
+        
+        -- Замедление
+        if speed > CONFIG.BASE_SPEED and os.clock() - lastBoost > CONFIG.DECAY_DELAY then
+            speed = math.max(CONFIG.BASE_SPEED, speed - CONFIG.DECAY_RATE * dt)
+            status.Text = "speed: " .. tostring(math.floor(speed))
+        end
+    end
 end)
 
-boostButton.MouseButton1Click:Connect(function()
-	boostEnabled = not boostEnabled
-	if boostEnabled then
-		boostButton.Text = "Boost: ON"
-		boostButton.BackgroundColor3 = Color3.fromRGB(45, 110, 180)
-	else
-		boostButton.Text = "Boost: OFF"
-		boostButton.BackgroundColor3 = Color3.fromRGB(50, 50, 58)
-		lastTouchPos = nil
-	end
-end)
+-- ПЕРЕКЛЮЧАТЕЛЬ
+local function toggle()
+    enabled = not enabled
+    if enabled then
+        button.Text = "GLITCH ON"
+        button.BackgroundColor3 = Color3.fromRGB(0, 150, 0)
+        startGlitch()
+    else
+        button.Text = "GLITCH OFF"
+        button.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+        stopGlitch()
+    end
+end
 
--- Логика плавного импульса при свайпе (из вашего второго фрагмента)
-UserInputService.TouchMoved:Connect(function(input, gameProcessed)
-	if gameProcessed or not boostEnabled or not root or not humanoid then
-		return
-	end
+button.MouseButton1Click:Connect(toggle)
 
-	if not lastTouchPos then
-		lastTouchPos = input.Position
-		return
-	end
-
-	local deltaX = input.Position.X - lastTouchPos.X
-	lastTouchPos = input.Position
-
-	if math.abs(deltaX) < SETTINGS.MinSwipe then
-		return
-	end
-
-	if humanoid.MoveDirection.Magnitude < 0.1 then
-		return
-	end
-
-	local rightVec = camera.CFrame.RightVector
-	local flatDir = Vector3.new(rightVec.X, 0, rightVec.Z).Unit
-	local impulse = -flatDir * deltaX * SETTINGS.Sensitivity * SETTINGS.BoostPower
-
-	root.AssemblyLinearVelocity = root.AssemblyLinearVelocity + impulse
-end)
-
-UserInputService.TouchEnded:Connect(function()
-	lastTouchPos = nil
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.KeyCode == CONFIG.TOGGLE_KEY then
+        toggle()
+    end
 end)
