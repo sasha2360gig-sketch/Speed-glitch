@@ -2,20 +2,14 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local lp = Players.LocalPlayer
 
-local character
-local root
-local humanoid
-local animator
+local character, root, humanoid, animator
 local enabled = false
-local axisModel
-local renderConn
-
+local axisModel, renderConn
 local anchorWeight, weldLink
 local desyncConn
 local stack = 0
 local lastToggle = 0
-local macroWindow = 0.5
-local glitchCooldown = 0
+local macroWindow = 0.6
 local active = false
 
 local skipAnims = {
@@ -24,7 +18,6 @@ local skipAnims = {
     swimidle = true, sit = true
 }
 
--- GUI (оси COM)
 local gui = Instance.new("ScreenGui")
 gui.ResetOnSpawn = false
 gui.Parent = lp:WaitForChild("PlayerGui")
@@ -42,7 +35,6 @@ local function clearWeight()
     if anchorWeight then anchorWeight:Destroy() anchorWeight = nil end
 end
 
--- Смещение массы по горизонтали (без взлёта)
 local function shiftCenterOfMass(worldPos)
     clearWeight()
     if not root or not root.Parent then return end
@@ -77,12 +69,16 @@ local function hasTool()
     return false
 end
 
+-- Ловим любую эмоцию, а не только moon
 local function checkEmote()
     if not animator then return false end
     for _, tr in ipairs(animator:GetPlayingAnimationTracks()) do
         if tr.IsPlaying then
             local n = tr.Name:lower()
-            if n:find("moon") then
+            if n:find("moon") or n:find("emote") or not skipAnims[n] then
+                return true
+            end
+            if tr.Priority.Value >= Enum.AnimationPriority.Action.Value then
                 return true
             end
         end
@@ -94,7 +90,6 @@ local function startGlitch()
     if active then return end
     active = true
     shiftCenterOfMass(root.Position)
-    glitchCooldown = 0
 end
 
 local function stopGlitch()
@@ -105,7 +100,6 @@ local function stopGlitch()
     stack = 0
 end
 
--- Регистрация последовательности: достал + убрал
 local function registerToggle()
     local now = tick()
     if now - lastToggle <= macroWindow then
@@ -133,14 +127,19 @@ local function startDesync()
             humanoid.WalkSpeed = math.clamp(targetSpeed, 16, 450)
 
             local vel = root.AssemblyLinearVelocity
-            local flat = Vector3.new(vel.X, 0, vel.Z)
-            if flat.Magnitude > 0 then
+            if vel.Magnitude > 0 then
                 local boost = 1 + 0.15 + stack * 0.06
                 root.AssemblyLinearVelocity = Vector3.new(
                     vel.X * boost,
                     math.min(vel.Y, 50),
                     vel.Z * boost
                 )
+            end
+
+            -- Ключевой десинк: локальный сдвиг CFrame, сервер не успевает
+            if root.Parent then
+                local cf = root.CFrame
+                root.CFrame = cf + cf.LookVector * 0.08
             end
         else
             if humanoid.WalkSpeed ~= 16 then humanoid.WalkSpeed = 16 end
@@ -157,7 +156,6 @@ local function stopDesync()
     if humanoid then humanoid.WalkSpeed = 16 end
 end
 
--- Оси COM
 local function clearAxis()
     if renderConn then renderConn:Disconnect() renderConn = nil end
     if axisModel then axisModel:Destroy() axisModel = nil end
