@@ -14,8 +14,9 @@ local anchorWeight, weldLink
 local desyncConn
 local stack = 0
 local lastToggle = 0
-local macroWindow = 0.35
-local stackDecay = 0.5
+local macroWindow = 0.5
+local glitchCooldown = 0
+local active = false
 
 local skipAnims = {
     animation = true, idle = true, walkanim = true, runanim = true,
@@ -23,7 +24,7 @@ local skipAnims = {
     swimidle = true, sit = true
 }
 
--- GUI
+-- GUI (оси COM)
 local gui = Instance.new("ScreenGui")
 gui.ResetOnSpawn = false
 gui.Parent = lp:WaitForChild("PlayerGui")
@@ -36,21 +37,21 @@ button.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
 button.TextColor3 = Color3.new(1, 1, 1)
 button.Parent = gui
 
--- Очистка смещения массы
 local function clearWeight()
     if weldLink then weldLink:Destroy() weldLink = nil end
     if anchorWeight then anchorWeight:Destroy() anchorWeight = nil end
 end
 
--- Смещение центра масс (десинк)
+-- Смещение массы по горизонтали (без взлёта)
 local function shiftCenterOfMass(worldPos)
     clearWeight()
     if not root or not root.Parent then return end
 
+    local flatPos = Vector3.new(worldPos.X, root.Position.Y, worldPos.Z)
     local w = Instance.new("Part")
     w.Name = "ComAnchorPart"
     w.Size = Vector3.new(1, 1, 1)
-    w.CFrame = CFrame.new(worldPos)
+    w.CFrame = CFrame.new(flatPos)
     w.Transparency = 1
     w.CanCollide = false
     w.CanTouch = false
@@ -81,7 +82,7 @@ local function checkEmote()
     for _, tr in ipairs(animator:GetPlayingAnimationTracks()) do
         if tr.IsPlaying then
             local n = tr.Name:lower()
-            if n:find("moon") or not skipAnims[n] or tr.Priority.Value >= Enum.AnimationPriority.Action.Value then
+            if n:find("moon") then
                 return true
             end
         end
@@ -89,35 +90,60 @@ local function checkEmote()
     return false
 end
 
--- Регистрация переключения Tool (накопление от макроса)
+local function startGlitch()
+    if active then return end
+    active = true
+    shiftCenterOfMass(root.Position)
+    glitchCooldown = 0
+end
+
+local function stopGlitch()
+    if not active then return end
+    active = false
+    clearWeight()
+    if humanoid then humanoid.WalkSpeed = 16 end
+    stack = 0
+end
+
+-- Регистрация последовательности: достал + убрал
 local function registerToggle()
     local now = tick()
     if now - lastToggle <= macroWindow then
-        stack = math.min(stack + 1, 10)
+        stack = math.min(stack + 1, 12)
+        if checkEmote() then
+            startGlitch()
+        end
     end
     lastToggle = now
-    if checkEmote() then
-        shiftCenterOfMass(root.Position)
-    end
 end
 
 local function startDesync()
     if desyncConn then return end
     desyncConn = RunService.Heartbeat:Connect(function(dt)
         if not root or not humanoid then return end
-        stack = math.max(0, stack - stackDecay * dt)
+        stack = math.max(0, stack - 0.5 * dt)
 
-        local inGlitch = checkEmote() and hasTool()
-        if not inGlitch then
-            clearWeight()
-            humanoid.WalkSpeed = 16
-            return
-        end
+        if active then
+            if not checkEmote() then
+                stopGlitch()
+                return
+            end
 
-        local targetSpeed = 60 + stack * 25
-        humanoid.WalkSpeed = math.clamp(targetSpeed, 16, 400)
-        if root.AssemblyLinearVelocity.Magnitude > 0 then
-            root.AssemblyLinearVelocity = root.AssemblyLinearVelocity * (1 + 0.1 + stack * 0.05)
+            local targetSpeed = 80 + stack * 30
+            humanoid.WalkSpeed = math.clamp(targetSpeed, 16, 450)
+
+            local vel = root.AssemblyLinearVelocity
+            local flat = Vector3.new(vel.X, 0, vel.Z)
+            if flat.Magnitude > 0 then
+                local boost = 1 + 0.15 + stack * 0.06
+                root.AssemblyLinearVelocity = Vector3.new(
+                    vel.X * boost,
+                    math.min(vel.Y, 50),
+                    vel.Z * boost
+                )
+            end
+        else
+            if humanoid.WalkSpeed ~= 16 then humanoid.WalkSpeed = 16 end
         end
     end)
 end
@@ -128,7 +154,6 @@ local function stopDesync()
         desyncConn = nil
     end
     clearWeight()
-    stack = 0
     if humanoid then humanoid.WalkSpeed = 16 end
 end
 
@@ -170,14 +195,16 @@ local function createAxis()
     end)
 end
 
--- Обновление персонажа
 local function updateCharacter(char)
     stopDesync()
+    stopGlitch()
     clearAxis()
+
     character = char
     root = char:WaitForChild("HumanoidRootPart")
     humanoid = char:WaitForChild("Humanoid")
     animator = humanoid:WaitForChild("Animator")
+
     enabled = false
     button.Text = "COM OFF"
     stack = 0
@@ -195,6 +222,7 @@ local function updateCharacter(char)
         enabled = false
         button.Text = "COM OFF"
         clearAxis()
+        stopGlitch()
         stopDesync()
     end)
 
